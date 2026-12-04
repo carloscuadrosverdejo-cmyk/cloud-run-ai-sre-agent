@@ -18,6 +18,20 @@ resource "google_cloud_run_v2_service" "target" {
   # Tráfico entrante desde Internet (servicio público; sin datos sensibles).
   ingress = "INGRESS_TRAFFIC_ALL"
 
+  # ── Separación de planos ──────────────────────────────────────────────
+  # La IMAGEN y las ENV las despliega el pipeline de app (gcloud run deploy);
+  # el TRÁFICO lo mueve el AGENTE al remediar. Terraform NO gestiona esos
+  # campos -> no los revierte en el siguiente apply. Terraform se queda con
+  # el "cascarón" (que el servicio exista, scaling, IAM, ingress) + la
+  # observabilidad. Sin esto, un apply desharía un deploy o un rollback.
+  lifecycle {
+    ignore_changes = [
+      template[0].containers[0].image,
+      template[0].containers[0].env,
+      traffic,
+    ]
+  }
+
   template {
     scaling {
       min_instance_count = 0 # scale-to-zero: $0 cuando nadie lo usa.

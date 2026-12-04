@@ -4,3 +4,8 @@ output "target_url" {
   description = "URL del servicio Cloud Run target."
   value       = google_cloud_run_v2_service.target.uri
 }
+
+output "alerts_topic" {
+  description = "Topic de Pub/Sub donde Monitoring publica las alertas (input del agente)."
+  value       = google_pubsub_topic.alerts.id
+}
