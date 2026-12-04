@@ -1,0 +1,43 @@
+name: CI
+
+# Puerta de calidad: corre en cada PR (y en push a main).
+# Solo lectura: NO toca la nube ni necesita credenciales.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    name: Terraform validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: fmt (check)
+        run: terraform -chdir=infra fmt -check -recursive
+      - name: init (sin backend, no necesita credenciales)
+        run: terraform -chdir=infra init -backend=false
+      - name: validate
+        run: terraform -chdir=infra validate
+
+  checkov:
+    name: Checkov (SAST de IaC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar Checkov
+        run: pip install checkov
+      - name: Escanear infra/
+        run: checkov -d infra --quiet --compact
+
+  # Fases siguientes añadirán aquí: ruff + mypy + pytest (agente),
+  # trivy (imágenes de contenedor) y las evals de diagnóstico.

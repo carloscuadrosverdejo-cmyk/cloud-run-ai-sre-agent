@@ -1,0 +1,39 @@
+name: Deploy (Terraform apply)
+
+# CD: al fusionar a main, aplica los cambios de infra.
+# Sustituye los `terraform apply` manuales.
+# Por ahora SOLO manual (workflow_dispatch). Activaremos el trigger en push
+# en la Fase 1, cuando exista el 'stack' de app y la SA del CI tenga roles.
+# Motivo (seguridad): el CI NO debe aplicar el *bootstrap* (WIF / su propia
+# identidad) -> evita escalada de privilegios. El pipeline gestionará solo
+# la infra de aplicación, nunca la fundación que le da acceso.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  id-token: write # IMPRESCINDIBLE: permite pedir el token OIDC a GitHub (WIF)
+
+jobs:
+  apply:
+    name: terraform apply
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Autenticación a GCP vía Workload Identity Federation: SIN claves.
+      # GitHub emite un token OIDC -> GCP lo valida -> impersona la SA del CI.
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CI_SA_EMAIL }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: init
+        run: terraform -chdir=infra init
+      - name: apply
+        run: terraform -chdir=infra apply -auto-approve
