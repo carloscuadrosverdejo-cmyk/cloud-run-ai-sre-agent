@@ -14,3 +14,9 @@ variable "target_image_tag" {
   description = "Tag de la imagen del target a desplegar (ej. v1, v2)."
   default     = "v1"
 }
+
+variable "agent_image_tag" {
+  type        = string
+  description = "Tag de la imagen del agente a desplegar."
+  default     = "v1"
+}
