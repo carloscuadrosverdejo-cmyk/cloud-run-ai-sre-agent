@@ -10,6 +10,7 @@
 # ─────────────────────────────────────────────────────────────────────────
 
 resource "google_storage_bucket" "stack_tfstate" {
+  # checkov:skip=CKV_GCP_62:Bucket solo de state de Terraform (sin datos de negocio), ya privado (public_access_prevention) y versionado. La auditoria de acceso la cubre Cloud Audit Logs a nivel proyecto; el access logging de bucket exigiria un bucket de logs dedicado (coste/complejidad) con beneficio marginal. Riesgo aceptado y documentado.
   name                        = "${var.project_id}-tfstate-stack"
   location                    = var.region
   uniform_bucket_level_access = true
