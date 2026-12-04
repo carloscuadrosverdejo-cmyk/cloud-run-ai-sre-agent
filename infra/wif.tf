@@ -28,13 +28,18 @@ resource "google_iam_workload_identity_pool_provider" "github" {
 
   # Qué claims del token OIDC mapeamos a atributos de GCP.
   attribute_mapping = {
-    "google.subject"       = "assertion.sub"
-    "attribute.repository" = "assertion.repository"
-    "attribute.ref"        = "assertion.ref"
+    "google.subject"                = "assertion.sub"
+    "attribute.repository"          = "assertion.repository"
+    "attribute.repository_owner_id" = "assertion.repository_owner_id"
+    "attribute.ref"                 = "assertion.ref"
   }
 
-  # Seguridad clave: SOLO aceptamos tokens emitidos a ESTE repo.
-  attribute_condition = "assertion.repository == \"${var.github_owner}/${var.github_repo}\""
+  # Seguridad (CKV_GCP_125): anclamos el claim `sub` del token a la rama main
+  # de ESTE repo, y además al owner_id INMUTABLE (evita reuso de nombre).
+  # El `sub` de GitHub Actions tiene forma: repo:OWNER/REPO:ref:refs/heads/<rama>.
+  # Comillas simples a propósito (CEL las acepta): evitan el escape \" que el
+  # parser de Checkov no sabe leer, y quedan comillas reales en el valor.
+  attribute_condition = "assertion.sub == 'repo:${var.github_owner}/${var.github_repo}:ref:refs/heads/main' && assertion.repository_owner_id == '${var.github_owner_id}'"
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"

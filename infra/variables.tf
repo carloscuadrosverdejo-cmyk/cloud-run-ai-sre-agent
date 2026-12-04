@@ -21,6 +21,12 @@ variable "github_repo" {
   default     = "cloud-run-ai-sre-agent"
 }
 
+variable "github_owner_id" {
+  type        = string
+  description = "ID numérico INMUTABLE del dueño en GitHub (evita reuso de nombre). `gh api user --jq .id`"
+  default     = "364117703"
+}
+
 variable "gcp_services" {
   type        = list(string)
   description = "APIs de GCP que el pilar necesita habilitadas."
