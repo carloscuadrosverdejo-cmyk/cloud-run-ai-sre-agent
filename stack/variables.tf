@@ -1,0 +1,16 @@
+variable "project_id" {
+  type        = string
+  description = "ID del proyecto GCP."
+}
+
+variable "region" {
+  type        = string
+  description = "Región por defecto."
+  default     = "us-central1"
+}
+
+variable "target_image_tag" {
+  type        = string
+  description = "Tag de la imagen del target a desplegar (ej. v1, v2)."
+  default     = "v1"
+}

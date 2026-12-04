@@ -1,0 +1,63 @@
+# Servicio Cloud Run "target" — el PACIENTE del pilar.
+# Un deploy puede dejarlo sirviendo 5xx; el agente lo curará con rollback.
+
+locals {
+  # Construimos la referencia a la imagen desde el repo que creamos en registry.tf.
+  # Al referenciar el recurso, Terraform sabe que el registry debe existir ANTES
+  # que el servicio (dependencia implícita, sin depends_on manual).
+  target_image = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}/target:${var.target_image_tag}"
+}
+
+resource "google_cloud_run_v2_service" "target" {
+  name     = "target"
+  location = var.region
+
+  # Permite 'terraform destroy' sin bloqueo (es un pilar de pruebas).
+  deletion_protection = false
+
+  # Tráfico entrante desde Internet (servicio público; sin datos sensibles).
+  ingress = "INGRESS_TRAFFIC_ALL"
+
+  template {
+    scaling {
+      min_instance_count = 0 # scale-to-zero: $0 cuando nadie lo usa.
+      max_instance_count = 2
+    }
+
+    containers {
+      image = local.target_image
+
+      ports {
+        container_port = 8080 # coincide con el ENV PORT del Dockerfile.
+      }
+
+      # Variables que controlan el comportamiento (ver target/main.py).
+      env {
+        name  = "APP_VERSION"
+        value = "v1"
+      }
+      env {
+        name  = "FAIL"
+        value = "false" # v1 es la revisión SANA.
+      }
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "256Mi"
+        }
+        # CPU solo asignada durante la request -> más barato con scale-to-zero.
+        cpu_idle = true
+      }
+    }
+  }
+}
+
+# Hace el servicio invocable por cualquiera (para poder hacerle curl y generar
+# tráfico/errores en la demo). allUsers + role run.invoker = público.
+resource "google_cloud_run_v2_service_iam_member" "target_public" {
+  name     = google_cloud_run_v2_service.target.name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
