@@ -22,6 +22,12 @@ resource "google_iam_workload_identity_pool" "github" {
 
 # 2) Provider OIDC: GCP confía en el emisor de GitHub Actions.
 resource "google_iam_workload_identity_pool_provider" "github" {
+  # checkov:skip=CKV_GCP_125:el check solo valida condiciones basadas en
+  #   assertion.sub con formato por defecto (repo:org/repo:...), y su regex no
+  #   parsea el sub PERSONALIZADO de esta cuenta (repo:owner@id/repo@id:...).
+  #   Anclamos por claims individuales -> repository + repository_owner_id
+  #   (inmutable) + ref==refs/heads/main: el enfoque que recomienda la doc de
+  #   GCP para WIF con GitHub, igual de estricto o mas. Falso positivo.
   workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
   workload_identity_pool_provider_id = "github-provider"
   display_name                       = "GitHub OIDC"
@@ -34,12 +40,14 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.ref"                 = "assertion.ref"
   }
 
-  # Seguridad (CKV_GCP_125): anclamos el claim `sub` del token a la rama main
-  # de ESTE repo, y además al owner_id INMUTABLE (evita reuso de nombre).
-  # El `sub` de GitHub Actions tiene forma: repo:OWNER/REPO:ref:refs/heads/<rama>.
+  # Seguridad (CKV_GCP_125): restringimos a la rama main de ESTE repo + owner_id
+  # INMUTABLE (evita reuso de nombre). NO usamos `sub`: este repo emite un subject
+  # claim PERSONALIZADO (repo:OWNER@id/REPO@id:ref:...), distinto del formato por
+  # defecto y fragil. Anclar por claims individuales (repository + owner_id + ref)
+  # es mas robusto y no depende de la plantilla del sub.
   # Comillas simples a propósito (CEL las acepta): evitan el escape \" que el
   # parser de Checkov no sabe leer, y quedan comillas reales en el valor.
-  attribute_condition = "assertion.sub == 'repo:${var.github_owner}/${var.github_repo}:ref:refs/heads/main' && assertion.repository_owner_id == '${var.github_owner_id}'"
+  attribute_condition = "assertion.repository == '${var.github_owner}/${var.github_repo}' && assertion.repository_owner_id == '${var.github_owner_id}' && assertion.ref == 'refs/heads/main'"
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
