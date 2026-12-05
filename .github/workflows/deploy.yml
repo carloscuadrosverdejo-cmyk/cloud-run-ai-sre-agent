@@ -28,6 +28,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # TEMPORAL (debug WIF): imprime los claims REALES del token OIDC para
+      # cotejarlos con la attribute_condition del provider. Se quita despues.
+      - name: debug OIDC claims
+        run: |
+          TOK=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://iam.googleapis.com/${{ vars.WIF_PROVIDER }}" | jq -r .value)
+          PAY=$(echo "$TOK" | cut -d. -f2)
+          while [ $(( ${#PAY} % 4 )) -ne 0 ]; do PAY="${PAY}="; done
+          echo "$PAY" | tr '_-' '/+' | base64 -d 2>/dev/null \
+            | jq '{sub, ref, repository, repository_owner, repository_owner_id, aud}'
+
       # Autenticación a GCP vía Workload Identity Federation: SIN claves.
       # GitHub emite un token OIDC -> GCP lo valida -> impersona la SA del CI.
       - id: auth
