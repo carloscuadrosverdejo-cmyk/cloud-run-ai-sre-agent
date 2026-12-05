@@ -11,6 +11,9 @@ import base64
 import json
 import logging
 import os
+import time
+import urllib.error
+import urllib.request
 
 from flask import Flask, request
 from google.cloud import run_v2
@@ -89,7 +92,7 @@ def pick_last_healthy(revisions, bad_revision: str):
     return candidates[0] if candidates else None
 
 
-def rollback_traffic(service: str, revision: str):
+def rollback_traffic(service: str, revision: str) -> str:
     client = run_v2.ServicesClient()
     name = f"projects/{PROJECT}/locations/{REGION}/services/{service}"
     svc = client.get_service(name=name)
@@ -101,20 +104,61 @@ def rollback_traffic(service: str, revision: str):
         )
     ]
     client.update_service(service=svc).result()
+    return svc.uri  # URL pública del servicio: la sondearemos para verificar.
+
+
+# ── Verificación black-box (sonda activa; el servicio como lo ve un usuario) ──
+def _probe(url: str, timeout: int = 3) -> int:
+    """Código HTTP del target. 0 = no respondió (timeout / inalcanzable)."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code  # un 500 ES una respuesta (servicio vivo pero roto).
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def verify_healthy(url: str, rounds: int = 3, batch: int = 2, delay: int = 2) -> bool:
+    """¿Curó de verdad el rollback? Confirmación black-box, acotada en tiempo.
+
+    Cada ronda: espera 'delay' s (que el nuevo tráfico se propague) y lanza
+    'batch' sondas; si TODAS dan <500, lo damos por sano. Hasta 'rounds' rondas.
+    El coste total está acotado MUY por debajo del ack_deadline (60 s) de la
+    suscripción Pub/Sub: si nos pasáramos, Pub/Sub reenviaría la alerta.
+    """
+    for i in range(1, rounds + 1):
+        time.sleep(delay)
+        codes = [_probe(url) for _ in range(batch)]
+        sano = all(0 < c < 500 for c in codes)
+        log.info("VERIFY ronda %d: codigos=%s -> %s", i, codes, "SANO" if sano else "aun no")
+        if sano:
+            return True
+    return False
 
 
 # ── Policy gate (decide SI actuar, con hechos; sin LLM) ──────────────────
-def decide_and_remediate(service: str, bad_revision: str):
+def decide_and_remediate(service: str, bad_revision: str) -> dict:
     revisions = list_revisions(service)
     healthy = pick_last_healthy(revisions, bad_revision)
     if healthy is None:
-        log.warning("POLICY: sin revisión sana para %s -> escalar a humano", service)
-        return "escalate"
+        log.warning("POLICY: sin revisión sana para %s -> ESCALAR a humano", service)
+        return {"status": "escalated", "reason": "no_healthy_revision"}
+
     healthy_name = _short(healthy.name)
     log.info("POLICY: rollback de %s -> %s (revisión sana)", bad_revision, healthy_name)
-    rollback_traffic(service, healthy_name)
-    log.info("REMEDIADO: 100%% del tráfico de %s a %s", service, healthy_name)
-    return healthy_name
+    url = rollback_traffic(service, healthy_name)
+    log.info("REMEDIADO (pendiente de verificar): 100%% del tráfico de %s a %s", service, healthy_name)
+
+    # VERIFICAR el efecto real del rollback antes de cantar victoria.
+    if verify_healthy(url):
+        log.info("VERIFICADO: %s responde sano tras el rollback a %s", service, healthy_name)
+        return {"status": "remediated", "healthy_revision": healthy_name, "verified": True}
+
+    # El rollback no bastó: algo más grave. No insistimos a ciegas -> humano.
+    log.warning("VERIFICACIÓN FALLIDA: %s sigue en 5xx tras rollback -> ESCALAR", service)
+    return {"status": "escalated", "healthy_revision": healthy_name, "verified": False,
+            "reason": "verify_failed"}
 
 
 # ── Endpoint que invoca Pub/Sub (push) ───────────────────────────────────
@@ -157,9 +201,10 @@ def handle_push():
     except Exception as e:  # noqa: BLE001
         log.warning("diagnóstico no disponible (seguimos igual): %s", e)
 
-    # 2) DECIDE + 3) REMEDIA (deterministas; no dependen del LLM).
+    # 2) DECIDE + 3) REMEDIA + 4) VERIFICA (deterministas; no dependen del LLM).
     try:
-        decide_and_remediate(service, revision)
+        outcome = decide_and_remediate(service, revision)
+        log.info("DESENLACE incidente %s: %s", incident_id, outcome)
     except Exception as e:  # noqa: BLE001
         log.exception("fallo remediando %s: %s", service, e)
         _seen_incidents.discard(incident_id)
