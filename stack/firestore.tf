@@ -19,10 +19,6 @@ resource "google_firestore_database" "agent_memory" {
   delete_protection_state = "DELETE_PROTECTION_DISABLED"
 }
 
-# La SA runtime del agente lee/escribe incidentes.
-# Firestore usa los roles de Datastore: datastore.user = leer y escribir datos.
-resource "google_project_iam_member" "agent_datastore_user" {
-  project = var.project_id
-  role    = "roles/datastore.user"
-  member  = "serviceAccount:${google_service_account.agent_runtime.email}"
-}
+# NOTA: el rol de proyecto datastore.user del agente se concede en el BOOTSTRAP
+# (infra/app_grants.tf), no aquí — así stack/ no toca IAM de proyecto y la SA
+# del CI no necesita projectIamAdmin. [Opción A del CD]

@@ -113,14 +113,11 @@ resource "google_pubsub_subscription" "agent" {
 }
 
 # ── Permisos de la SA runtime del agente (sus "manos") ───────────────────
-# Gestionar servicios Cloud Run (listar revisiones, mover tráfico).
-# NOTA: run.admin a nivel proyecto es amplio; en prod se acotaría a run.developer
-# o a un rol custom con solo run.services.get/update + run.revisions.list.
-resource "google_project_iam_member" "agent_run_admin" {
-  project = var.project_id
-  role    = "roles/run.admin"
-  member  = "serviceAccount:${google_service_account.agent_runtime.email}"
-}
+# NOTA: los roles de PROYECTO del agente (run.admin, aiplatform.user,
+# datastore.user) se conceden en el BOOTSTRAP (infra/app_grants.tf), NO aquí.
+# Así stack/ no toca IAM de proyecto y la SA del CI no necesita projectIamAdmin
+# (no puede escalar privilegios). Lo que sigue es IAM de RECURSO (SA, repo),
+# que la SA del CI sí puede gestionar con roles acotados. [Opción A del CD]
 
 # update_service exige actAs sobre la SA con la que corre el target (la default
 # de Compute, ya que al target no le pusimos SA propia).
@@ -139,11 +136,4 @@ resource "google_artifact_registry_repository_iam_member" "agent_ar_reader" {
   repository = google_artifact_registry_repository.images.name
   role       = "roles/artifactregistry.reader"
   member     = "serviceAccount:${google_service_account.agent_runtime.email}"
-}
-
-# El agente llama a Gemini (Vertex AI) para el diagnóstico -> aiplatform.user.
-resource "google_project_iam_member" "agent_aiplatform_user" {
-  project = var.project_id
-  role    = "roles/aiplatform.user"
-  member  = "serviceAccount:${google_service_account.agent_runtime.email}"
 }

@@ -1,13 +1,20 @@
 name: Deploy (Terraform apply)
 
-# CD: al fusionar a main, aplica los cambios de infra.
-# Sustituye los `terraform apply` manuales.
-# Por ahora SOLO manual (workflow_dispatch). Activaremos el trigger en push
-# en la Fase 1, cuando exista el 'stack' de app y la SA del CI tenga roles.
-# Motivo (seguridad): el CI NO debe aplicar el *bootstrap* (WIF / su propia
-# identidad) -> evita escalada de privilegios. El pipeline gestionará solo
-# la infra de aplicación, nunca la fundación que le da acceso.
+# CD: al hacer push a main, aplica el STACK de aplicacion (stack/).
+# Sustituye los `terraform -chdir=stack apply` manuales.
+#
+# Seguridad (Opcion A): el pipeline aplica SOLO stack/ (recursos de app).
+# NUNCA aplica infra/ (el bootstrap: WIF, la propia SA del CI, los grants IAM
+# de proyecto). Esa fundacion la aplica un humano a mano -> el pipeline no puede
+# modificar su propia identidad ni concederse privilegios -> sin escalada.
 on:
+  push:
+    branches: [main]
+    # Solo cuando cambia la infra de app o el propio workflow; no en cada
+    # commit de codigo del agente (la imagen se despliega por otra via).
+    paths:
+      - "stack/**"
+      - ".github/workflows/deploy.yml"
   workflow_dispatch: {}
 
 permissions:
@@ -34,6 +41,6 @@ jobs:
           terraform_version: "1.9.8"
 
       - name: init
-        run: terraform -chdir=infra init
+        run: terraform -chdir=stack init
       - name: apply
-        run: terraform -chdir=infra apply -auto-approve
+        run: terraform -chdir=stack apply -auto-approve
