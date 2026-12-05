@@ -46,5 +46,22 @@ jobs:
       - name: Escanear infra/ y stack/
         run: checkov -d infra -d stack --quiet --compact
 
-  # Fases siguientes añadirán aquí: ruff + mypy + pytest (agente),
-  # trivy (imágenes de contenedor) y las evals de diagnóstico.
+  python:
+    name: Python (ruff + pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Instala las deps del agente para poder IMPORTAR main.py en los tests,
+      # mas las herramientas de calidad (ruff lint + pytest).
+      - name: Instalar deps del agente + herramientas
+        run: pip install -r agent/requirements.txt ruff pytest
+      - name: ruff (lint)
+        run: ruff check agent
+      - name: pytest (logica determinista del agente)
+        run: python -m pytest agent -q
+
+  # Fases siguientes añadirán aquí: mypy (tipos), trivy (imágenes de
+  # contenedor) y las evals de diagnóstico.

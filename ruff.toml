@@ -1,0 +1,14 @@
+# Lint del codigo Python del agente. Calidad real, no estilo caprichoso.
+line-length = 110
+target-version = "py312"
+
+[lint]
+# E/W pycodestyle, F pyflakes, I isort, B bugbear, BLE except-ciego.
+# BLE habilitado a proposito: valida que cada `except Exception` ancho lleve
+# su `# noqa: BLE001` justificado (best-effort deliberado en el agente).
+select = ["E", "W", "F", "I", "B", "BLE"]
+
+[lint.isort]
+# `main` es modulo PROPIO del agente: que isort lo agrupe aparte (no como
+# libreria de terceros) -> orden stdlib / terceros / propio.
+known-first-party = ["main"]
