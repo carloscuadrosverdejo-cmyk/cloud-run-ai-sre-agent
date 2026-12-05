@@ -50,13 +50,14 @@ jobs:
       # CRITICO con fix disponible, el job falla y la imagen NUNCA llega al
       # registro ni a produccion. (Se podria endurecer a HIGH mas adelante.)
       - name: Escanear imagen (Trivy)
-        uses: aquasecurity/trivy-action@v0.33.1
-        with:
-          scan-type: image
-          image-ref: ${{ env.IMAGE }}
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.65.0 image \
+            --severity CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            "$IMAGE"
 
       - name: Subir a Artifact Registry
         run: |
