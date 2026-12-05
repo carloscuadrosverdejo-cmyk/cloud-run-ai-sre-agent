@@ -19,12 +19,19 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: "1.9.8"
+      # fmt recursivo desde la raiz: cubre infra/ y stack/ de una vez.
       - name: fmt (check)
-        run: terraform -chdir=infra fmt -check -recursive
-      - name: init (sin backend, no necesita credenciales)
+        run: terraform fmt -check -recursive
+      # init -backend=false: valida sintaxis/providers SIN tocar el estado
+      # remoto (stack tiene backend gcs) ni necesitar credenciales.
+      - name: init infra (sin backend)
         run: terraform -chdir=infra init -backend=false
-      - name: validate
+      - name: validate infra
         run: terraform -chdir=infra validate
+      - name: init stack (sin backend)
+        run: terraform -chdir=stack init -backend=false
+      - name: validate stack
+        run: terraform -chdir=stack validate
 
   checkov:
     name: Checkov (SAST de IaC)
