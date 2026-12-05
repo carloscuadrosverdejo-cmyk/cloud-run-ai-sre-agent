@@ -32,7 +32,9 @@ REGION = os.environ.get("REGION", "")  # región de Cloud Run (us-central1): man
 GEMINI_LOCATION = os.environ.get("GEMINI_LOCATION", "global")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.7-flash")
 
-_seen_incidents: set[str] = set()
+# Memoria persistente del agente (idempotencia + auditoría).
+FIRESTORE_DB = os.environ.get("FIRESTORE_DB", "(default)")
+INCIDENTS = "incidents"  # nombre de la colección de incidentes.
 
 
 @app.get("/healthz")
@@ -161,6 +163,53 @@ def decide_and_remediate(service: str, bad_revision: str) -> dict:
             "reason": "verify_failed"}
 
 
+# ── Memoria persistente (Firestore; best-effort, NUNCA bloquea la cura) ───
+_fs = None
+
+
+def _firestore():
+    global _fs
+    if _fs is None:
+        from google.cloud import firestore  # import perezoso.
+        _fs = firestore.Client(project=PROJECT, database=FIRESTORE_DB)
+    return _fs
+
+
+def already_handled(incident_id: str) -> bool:
+    """¿Ya procesamos este incidente en una vida anterior del agente?
+
+    Idempotencia que sobrevive al scale-to-zero (el set en RAM no). Best-effort:
+    si Firestore falla, devolvemos False (fail-open) y seguimos; repetir el
+    rollback a la misma revisión sana es inocuo.
+    """
+    try:
+        doc = _firestore().collection(INCIDENTS).document(incident_id).get()
+        return doc.exists and doc.to_dict().get("status") in ("remediated", "escalated")
+    except Exception as e:  # noqa: BLE001
+        log.warning("Firestore no disponible (dedup fail-open): %s", e)
+        return False
+
+
+def record_incident(incident_id: str, service: str, bad_revision: str,
+                    diagnosis: str | None, outcome: dict) -> None:
+    """Guarda el episodio completo (diagnóstico + desenlace). Best-effort."""
+    try:
+        from google.cloud import firestore
+        doc = {
+            "incident_id": incident_id,
+            "service": service,
+            "bad_revision": bad_revision,
+            "diagnosis": diagnosis,
+            "recorded_at": firestore.SERVER_TIMESTAMP,
+        }
+        doc.update(outcome)  # status, healthy_revision, verified, reason...
+        _firestore().collection(INCIDENTS).document(incident_id).set(doc)
+        log.info("REGISTRADO incidente %s en Firestore (status=%s)",
+                 incident_id, outcome.get("status"))
+    except Exception as e:  # noqa: BLE001
+        log.warning("no pude registrar en Firestore (seguimos igual): %s", e)
+
+
 # ── Endpoint que invoca Pub/Sub (push) ───────────────────────────────────
 @app.post("/")
 def handle_push():
@@ -189,15 +238,15 @@ def handle_push():
     if state != "open":
         log.info("estado '%s' != open -> no actúo", state)
         return "", 204
-    if incident_id in _seen_incidents:
-        log.info("incidente %s ya procesado -> idempotencia", incident_id)
+    if already_handled(incident_id):
+        log.info("incidente %s ya procesado (Firestore) -> idempotencia", incident_id)
         return "", 204
-    _seen_incidents.add(incident_id)
 
     # 1) DIAGNÓSTICO (best-effort): el LLM explica. NUNCA bloquea la cura.
+    diagnosis = None
     try:
-        explicacion = diagnose(incident)
-        log.info("DIAGNOSTICO (Gemini): %s", explicacion)
+        diagnosis = diagnose(incident)
+        log.info("DIAGNOSTICO (Gemini): %s", diagnosis)
     except Exception as e:  # noqa: BLE001
         log.warning("diagnóstico no disponible (seguimos igual): %s", e)
 
@@ -207,8 +256,11 @@ def handle_push():
         log.info("DESENLACE incidente %s: %s", incident_id, outcome)
     except Exception as e:  # noqa: BLE001
         log.exception("fallo remediando %s: %s", service, e)
-        _seen_incidents.discard(incident_id)
+        # Sin registrar -> Pub/Sub reintenta (el rollback es idempotente).
         return "", 500
+
+    # 5) RECORDAR (best-effort): memoria persistente -> idempotencia + auditoría.
+    record_incident(incident_id, service, revision, diagnosis, outcome)
 
     return "", 204
 
