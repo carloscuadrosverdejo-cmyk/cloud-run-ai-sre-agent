@@ -20,3 +20,9 @@ variable "agent_image_tag" {
   description = "Tag de la imagen del agente a desplegar."
   default     = "v1"
 }
+
+variable "gemini_model" {
+  type        = string
+  description = "Modelo Gemini (Vertex, ubicación global) para el diagnóstico del agente."
+  default     = "gemini-3.7-flash"
+}

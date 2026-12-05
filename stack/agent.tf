@@ -54,6 +54,17 @@ resource "google_cloud_run_v2_service" "agent" {
         value = var.region
       }
 
+      # Gemini (el diagnóstico) NO vive en var.region. A dic-2026 los Gemini 3 solo
+      # se sirven desde la ubicación "global"; los 2.0 se retiraron en jun-2026.
+      env {
+        name  = "GEMINI_LOCATION"
+        value = "global"
+      }
+      env {
+        name  = "GEMINI_MODEL"
+        value = var.gemini_model
+      }
+
       resources {
         limits   = { cpu = "1", memory = "512Mi" }
         cpu_idle = true
@@ -128,4 +139,11 @@ resource "google_artifact_registry_repository_iam_member" "agent_ar_reader" {
   repository = google_artifact_registry_repository.images.name
   role       = "roles/artifactregistry.reader"
   member     = "serviceAccount:${google_service_account.agent_runtime.email}"
+}
+
+# El agente llama a Gemini (Vertex AI) para el diagnóstico -> aiplatform.user.
+resource "google_project_iam_member" "agent_aiplatform_user" {
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.agent_runtime.email}"
 }
