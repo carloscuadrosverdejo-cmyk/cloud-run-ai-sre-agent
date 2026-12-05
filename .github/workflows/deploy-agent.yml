@@ -1,0 +1,84 @@
+name: Deploy agent (build + scan + deploy)
+
+# CD de APLICACION (distinto del deploy de infra con Terraform).
+# Al hacer push a main tocando el codigo del agente: construye la imagen,
+# la ESCANEA con Trivy, la sube a Artifact Registry y despliega una nueva
+# revision en Cloud Run. Aqui cambia la IMAGEN que corre, no la FORMA del
+# servicio (esa la gobierna Terraform, que ignora la imagen a proposito).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "agent/**"
+      - ".github/workflows/deploy-agent.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  id-token: write # para pedir el token OIDC a GitHub (WIF, sin claves).
+
+env:
+  PROJECT: rutaclara-514519
+  REGION: us-central1
+  REPO: aisre # repositorio de Artifact Registry.
+  SERVICE: agent # servicio de Cloud Run.
+
+jobs:
+  build-scan-deploy:
+    name: build -> scan -> push -> deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Autenticacion a GCP por WIF: impersona la SA del CI, sin claves.
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CI_SA_EMAIL }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      # Etiquetamos por SHA del commit: imagen inmutable y trazable a su codigo.
+      - name: Construir imagen
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/${SERVICE}:${GITHUB_SHA}"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker build -t "$IMAGE" agent/
+
+      # PUERTA DE SEGURIDAD: se escanea ANTES de subir/desplegar. Si hay un CVE
+      # CRITICO con fix disponible, el job falla y la imagen NUNCA llega al
+      # registro ni a produccion. (Se podria endurecer a HIGH mas adelante.)
+      - name: Escanear imagen (Trivy)
+        uses: aquasecurity/trivy-action@v0.33.1
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Subir a Artifact Registry
+        run: |
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker push "$IMAGE"
+
+      # --image solo cambia la imagen; el resto (SA, scaling, env) lo preserva
+      # tal cual lo dejo Terraform. gcloud bloquea hasta que la revision sirve
+      # (o falla), asi que este paso ya es un primer "smoke" del arranque.
+      - name: Desplegar nueva revision en Cloud Run
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --image "$IMAGE" \
+            --region "$REGION" \
+            --project "$PROJECT" \
+            --quiet
+
+      # Smoke de plano de control: la revision recien creada DEBE ser la que
+      # esta READY. Si el contenedor no arranco, created != ready -> job rojo.
+      - name: Smoke (revision READY y sirviendo)
+        run: |
+          created=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.latestCreatedRevisionName)')
+          ready=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.latestReadyRevisionName)')
+          echo "revision creada=$created / ready=$ready"
+          test -n "$ready" && test "$created" = "$ready"
