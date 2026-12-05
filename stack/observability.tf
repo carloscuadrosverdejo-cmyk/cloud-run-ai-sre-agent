@@ -8,6 +8,7 @@
 
 # Buzon donde Monitoring deja la alerta. El agente sera suscriptor.
 resource "google_pubsub_topic" "alerts" {
+  # checkov:skip=CKV_GCP_83:CMEK innecesario en un pilar de pruebas. El topic ya se cifra en reposo con claves gestionadas por Google; CMEK añade coste y operación de Cloud KMS sin valor aquí. Riesgo aceptado; se revisaría para datos regulados.
   name = "aisre-alerts"
 }
 

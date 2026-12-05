@@ -36,8 +36,8 @@ jobs:
           python-version: "3.12"
       - name: Instalar Checkov
         run: pip install checkov
-      - name: Escanear infra/
-        run: checkov -d infra --quiet --compact
+      - name: Escanear infra/ y stack/
+        run: checkov -d infra -d stack --quiet --compact
 
   # Fases siguientes añadirán aquí: ruff + mypy + pytest (agente),
   # trivy (imágenes de contenedor) y las evals de diagnóstico.
