@@ -57,9 +57,11 @@ jobs:
       # Instala las deps del agente para poder IMPORTAR main.py en los tests,
       # mas las herramientas de calidad (ruff lint + pytest).
       - name: Instalar deps del agente + herramientas
-        run: pip install -r agent/requirements.txt ruff pytest
+        run: pip install -r agent/requirements.txt ruff pytest mypy
       - name: ruff (lint)
         run: ruff check agent
+      - name: mypy (tipos)
+        run: mypy agent/main.py
       - name: pytest (logica determinista del agente)
         run: python -m pytest agent -q
 
