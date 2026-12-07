@@ -109,7 +109,62 @@ resource "google_pubsub_subscription" "agent" {
     }
   }
 
-  depends_on = [google_cloud_run_v2_service_iam_member.agent_invoker]
+  # ROBUSTEZ — reintentos con backoff exponencial: un fallo TRANSITORIO del
+  # agente (p.ej. un 500 justo al re-desplegar) se reintenta espaciando los
+  # intentos (de 10s a 600s), no en ráfaga. Da tiempo a que el agente se cure.
+  retry_policy {
+    minimum_backoff = "10s"
+    maximum_backoff = "600s"
+  }
+
+  # ROBUSTEZ — mensaje "veneno": si una MISMA alerta hace fallar al agente
+  # max_delivery_attempts veces, Pub/Sub deja de reintentar y la REENVÍA al
+  # topic DLQ para inspección humana, en vez de reintentar para siempre.
+  dead_letter_policy {
+    dead_letter_topic     = google_pubsub_topic.alerts_dlq.id
+    max_delivery_attempts = 5 # mínimo permitido por GCP; rango válido 5..100.
+  }
+
+  depends_on = [
+    google_cloud_run_v2_service_iam_member.agent_invoker,
+    # El reenvío al DLQ necesita que el service agent de Pub/Sub tenga YA
+    # 'publisher' en el topic DLQ; si no, la política existe pero el reenvío
+    # falla en silencio. (El permiso 'subscriber' se crea DESPUÉS de esta
+    # suscripción porque la referencia -> no va aquí, crearía un ciclo.)
+    google_pubsub_topic_iam_member.pubsub_dlq_publisher,
+  ]
+}
+
+# ── Dead-letter (DLQ): dónde acaban los incidentes "veneno" ──────────────────
+# Topic separado al que Pub/Sub reenvía un mensaje tras agotar los reintentos.
+resource "google_pubsub_topic" "alerts_dlq" {
+  # checkov:skip=CKV_GCP_83:CMEK innecesario en un pilar de pruebas (igual que aisre-alerts). Cifrado en reposo con claves de Google; CMEK añade coste y operación de Cloud KMS sin valor aquí.
+  name = "aisre-alerts-dlq"
+}
+
+# Suscripción PULL sin consumidor: su única función es RETENER los mensajes
+# veneno para poder inspeccionarlos a mano. Sin ella, lo que llega al DLQ se
+# perdería (un topic sin suscriptores no guarda nada). 7 días de retención.
+resource "google_pubsub_subscription" "alerts_dlq" {
+  name                       = "aisre-alerts-dlq-sub"
+  topic                      = google_pubsub_topic.alerts_dlq.id
+  message_retention_duration = "604800s" # 7 días
+}
+
+# El service agent de Pub/Sub necesita DOS permisos para que el reenvío
+# funcione (requisito explícito de GCP):
+#   1) publisher en el topic DLQ           -> dejar ahí el mensaje veneno.
+#   2) subscriber en la suscripción origen -> hacer ack y sacarlo de la cola.
+resource "google_pubsub_topic_iam_member" "pubsub_dlq_publisher" {
+  topic  = google_pubsub_topic.alerts_dlq.id
+  role   = "roles/pubsub.publisher"
+  member = "serviceAccount:service-${data.google_project.this.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
+resource "google_pubsub_subscription_iam_member" "pubsub_dlq_subscriber" {
+  subscription = google_pubsub_subscription.agent.name
+  role         = "roles/pubsub.subscriber"
+  member       = "serviceAccount:service-${data.google_project.this.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
 
 # ── Permisos de la SA runtime del agente (sus "manos") ───────────────────
