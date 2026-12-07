@@ -75,11 +75,45 @@ jobs:
             --project "$PROJECT" \
             --quiet
 
-      # Smoke de plano de control: la revision recien creada DEBE ser la que
+      # Smoke de plano de CONTROL: la revision recien creada DEBE ser la que
       # esta READY. Si el contenedor no arranco, created != ready -> job rojo.
-      - name: Smoke (revision READY y sirviendo)
+      - name: Smoke de control (revision READY)
         run: |
           created=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.latestCreatedRevisionName)')
           ready=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.latestReadyRevisionName)')
           echo "revision creada=$created / ready=$ready"
           test -n "$ready" && test "$created" = "$ready"
+
+      # URL publica del agente: hace falta como (a) audiencia del token OIDC y
+      # (b) destino del curl. La exponemos como output del step.
+      - id: url
+        name: URL del agente
+        run: |
+          URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.url)')
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      # Segundo intercambio WIF, ahora para un ID TOKEN (no un access token):
+      # audiencia = URL del agente, con claim 'email' (Cloud Run lo exige). El
+      # SA del CI es run.invoker sobre el agente (grant de PR #9), asi que Cloud
+      # Run aceptara este token.
+      - id: idtoken
+        name: Acunar ID token (OIDC) para el agente
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CI_SA_EMAIL }}
+          token_format: "id_token"
+          id_token_audience: ${{ steps.url.outputs.url }}
+          id_token_include_email: true
+
+      # Smoke de plano de DATOS: llamada AUTENTICADA real a /healthz. Que la
+      # revision este READY dice "arranco"; esto comprueba que SIRVE una
+      # peticion HTTP de verdad, a traves del control de acceso IAM. Exige 200.
+      - name: Smoke autenticado (/healthz = 200)
+        run: |
+          URL="${{ steps.url.outputs.url }}"
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${{ steps.idtoken.outputs.id_token }}" \
+            "$URL/healthz")
+          echo "GET $URL/healthz -> $code"
+          test "$code" = "200"
