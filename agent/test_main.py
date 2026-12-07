@@ -97,3 +97,42 @@ def test_decide_escala_sin_revision_sana(monkeypatch):
     out = main.decide_and_remediate("svc", "badrev")
     assert out["status"] == "escalated"
     assert out["reason"] == "no_healthy_revision"
+
+
+# ── eval de "plumbing" del diagnostico (mock de Gemini; NO llama al LLM real) ──
+def test_diagnose_arma_prompt_con_el_incidente_y_devuelve_texto(monkeypatch):
+    """No evalua la CALIDAD de Gemini (eso es un harness offline), sino que
+    diagnose() alimente al modelo con los hechos del incidente y devuelva su
+    texto limpio. Mockeamos el cliente: determinista, sin red, apto para CI.
+    """
+    import google.genai as genai_mod
+
+    capturado = {}
+
+    class _FakeModels:
+        def generate_content(self, model, contents):
+            capturado["model"] = model
+            capturado["prompt"] = contents
+            return types.SimpleNamespace(text="  causa probable: imagen rota  ")
+
+    class _FakeClient:
+        def __init__(self, **kwargs):
+            capturado["kwargs"] = kwargs
+            self.models = _FakeModels()
+
+    monkeypatch.setattr(genai_mod, "Client", _FakeClient)
+
+    incident = {
+        "resource": {"labels": {"service_name": "target", "revision_name": "target-00005-bad"}},
+        "metric": {"labels": {"response_code": "503", "response_code_class": "5xx"}},
+        "observed_value": "0.9",
+        "threshold_value": "0.05",
+        "summary": "5xx por encima del umbral",
+    }
+
+    out = main.diagnose(incident)
+
+    assert out == "causa probable: imagen rota"  # texto del modelo, ya stripped.
+    assert capturado["kwargs"].get("vertexai") is True  # usa Vertex.
+    for hecho in ("target", "target-00005-bad", "503"):
+        assert hecho in capturado["prompt"]  # el prompt lleva los hechos del incidente.
