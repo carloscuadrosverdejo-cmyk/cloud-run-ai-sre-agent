@@ -86,6 +86,17 @@ resource "google_cloud_run_v2_service_iam_member" "agent_invoker" {
   member   = "serviceAccount:${google_service_account.pubsub_invoker.email}"
 }
 
+# El SA del CI (deployer) también puede invocar al agente, SOLO para el smoke
+# test autenticado post-deploy (un curl a /healthz). El agente es privado, así
+# que sin este run.invoker el smoke recibiría 403. El email se construye desde
+# project_id, igual que en infra/app_grants.tf (identidad estable del bootstrap).
+resource "google_cloud_run_v2_service_iam_member" "agent_invoker_ci" {
+  name     = google_cloud_run_v2_service.agent.name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:aisre-ci-deployer@${var.project_id}.iam.gserviceaccount.com"
+}
+
 # El service agent de Pub/Sub puede firmar tokens OIDC como 'pubsub_invoker'.
 resource "google_service_account_iam_member" "pubsub_token_creator" {
   service_account_id = google_service_account.pubsub_invoker.name
