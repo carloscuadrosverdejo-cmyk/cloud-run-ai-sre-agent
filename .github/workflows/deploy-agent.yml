@@ -9,7 +9,12 @@ on:
   push:
     branches: [main]
     paths:
-      - "agent/**"
+      # Solo lo que ENTRA en la imagen del agente dispara un deploy. Asi, tocar
+      # los tests (agent/test_main.py) o los evals (agent/evals/**) ya NO gasta
+      # un despliegue (el Dockerfile solo copia main.py + requirements.txt).
+      - "agent/main.py"
+      - "agent/requirements.txt"
+      - "agent/Dockerfile"
       - ".github/workflows/deploy-agent.yml"
   workflow_dispatch: {}
 
