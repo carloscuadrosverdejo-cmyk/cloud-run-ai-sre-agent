@@ -99,30 +99,97 @@ def test_decide_escala_sin_revision_sana(monkeypatch):
     assert out["reason"] == "no_healthy_revision"
 
 
-# ── eval de "plumbing" del diagnostico (mock de Gemini; NO llama al LLM real) ──
-def test_diagnose_estructurado_arma_prompt_y_parsea_json(monkeypatch):
-    """No evalua la CALIDAD de Gemini (eso es un harness offline), sino el
-    'plumbing': que diagnose() alimente al modelo con los hechos del incidente,
-    pida JSON (structured output) y parsee la respuesta a un dict estable.
-    Mockeamos el cliente: determinista, sin red, apto para CI.
+# ── herramienta de SOLO LECTURA del modelo (function calling) ─────────────────
+def test_list_revisions_health_resume_estado(monkeypatch):
+    revs = [_rev("v2", True, 2), _rev("v3-bad", False, 3)]
+    monkeypatch.setattr(main, "list_revisions", lambda service: revs)
+    out = main.list_revisions_health("target")
+    assert out["service"] == "target"
+    assert {"revision": "v2", "ready": True} in out["revisions"]
+    assert {"revision": "v3-bad", "ready": False} in out["revisions"]
+
+
+def test_list_revisions_health_degrada_si_falla(monkeypatch):
+    # Sin permiso o sin red, la herramienta NO rompe el diagnóstico: error estructurado.
+    def boom(service):
+        raise RuntimeError("sin permiso run.viewer")
+
+    monkeypatch.setattr(main, "list_revisions", boom)
+    out = main.list_revisions_health("target")
+    assert out["service"] == "target"
+    assert "error" in out
+
+
+def test_ejecutar_tool_desconocida_no_rompe():
+    # Si el modelo pide una función que no ofrecemos, devolvemos error, no acción.
+    call = types.SimpleNamespace(name="borra_todo", args={})
+    out = main._ejecutar_tool(call)
+    assert "error" in out
+    assert "desconocida" in out["error"]
+
+
+# ── bucle ReAct de diagnose: function calling + structured output (mock, sin red) ──
+def _texto_del_hilo(contents) -> str:
+    """Aplana el hilo (prompts + respuestas de función) a texto, sin depender del
+    repr de pydantic, que trunca listas largas."""
+    trozos = []
+    for c in contents:
+        for p in getattr(c, "parts", None) or []:
+            if getattr(p, "text", None):
+                trozos.append(p.text)
+            fr = getattr(p, "function_response", None)
+            if fr is not None:
+                trozos.append(str(getattr(fr, "response", "")))
+    return " ".join(trozos)
+
+
+def test_diagnose_llama_herramienta_y_reporta_json(monkeypatch):
+    """Verifica el 'plumbing' agéntico SIN red ni LLM real:
+      - FASE 1: ofrece la herramienta (tools) con AFC desactivado; cuando el
+        modelo la PIDE, NUESTRO código la ejecuta y realimenta el resultado.
+      - FASE 2: pide el reporte en JSON (structured output), sin tools, y lo
+        parsea a un dict estable.
+    Mockeamos solo el cliente de red; los tipos de genai son reales.
     """
     import google.genai as genai_mod
 
-    capturado = {}
+    cap = {"vueltas_tool": 0, "ejecutada_con": None}
+
+    # Espiamos la ejecución REAL de la herramienta (nuestro código, no el modelo).
+    def _fake_tool(service):
+        cap["ejecutada_con"] = service
+        return {"service": service, "revisions": [{"revision": "target-00004", "ready": True}]}
+
+    monkeypatch.setattr(main, "list_revisions_health", _fake_tool)
+
+    call_tool = types.SimpleNamespace(name="list_revisions_health", args={"service": "target"})
+
+    class _Resp:
+        def __init__(self, text=None, function_calls=None):
+            self.text = text
+            self.function_calls = function_calls or []
+            self.candidates = [types.SimpleNamespace(content=types.SimpleNamespace())]
 
     class _FakeModels:
         def generate_content(self, model, contents, config=None):
-            capturado["model"] = model
-            capturado["prompt"] = contents
-            capturado["config"] = config
-            return types.SimpleNamespace(
-                text='{"causa_probable": "imagen rota", "severidad": "alta", '
-                '"que_revisar": ["logs de la revision"], "confianza": 0.7}'
-            )
+            # Fase 2: JSON mode (sin tools) -> diagnóstico estructurado.
+            if getattr(config, "response_mime_type", None) == "application/json":
+                cap["reporte_config"] = config
+                cap["reporte_contents"] = contents
+                return _Resp(
+                    text='{"causa_probable": "imagen rota", "severidad": "alta", '
+                    '"que_revisar": ["logs de la revision"], "confianza": 0.7}'
+                )
+            # Fase 1: con tools. 1ª vuelta pide la herramienta; 2ª, nada (fin).
+            cap.setdefault("tool_config", config)
+            cap["vueltas_tool"] += 1
+            if cap["vueltas_tool"] == 1:
+                return _Resp(function_calls=[call_tool])
+            return _Resp(function_calls=[])
 
     class _FakeClient:
         def __init__(self, **kwargs):
-            capturado["kwargs"] = kwargs
+            cap["kwargs"] = kwargs
             self.models = _FakeModels()
 
     monkeypatch.setattr(genai_mod, "Client", _FakeClient)
@@ -142,11 +209,24 @@ def test_diagnose_estructurado_arma_prompt_y_parsea_json(monkeypatch):
     assert out["severidad"] == "alta"
     assert out["que_revisar"] == ["logs de la revision"]
     assert out["confianza"] == 0.7
-    assert capturado["kwargs"].get("vertexai") is True  # usa Vertex.
-    # pidio JSON mode (structured output), no texto libre.
-    assert capturado["config"].response_mime_type == "application/json"
-    for hecho in ("target", "target-00005-bad", "503"):
-        assert hecho in capturado["prompt"]  # el prompt lleva los hechos del incidente.
+
+    # Vertex + JSON mode en la fase de reporte.
+    assert cap["kwargs"].get("vertexai") is True
+    assert cap["reporte_config"].response_mime_type == "application/json"
+
+    # function calling: ofrecimos tools con AFC desactivado (ejecuta NUESTRO código).
+    assert cap["tool_config"].tools
+    assert cap["tool_config"].automatic_function_calling.disable is True
+
+    # el bucle ReAct ejecutó la herramienta (en nuestro código) con el servicio pedido.
+    assert cap["ejecutada_con"] == "target"
+
+    # y realimentó el resultado: el hilo del reporte final ve la respuesta de la función
+    # y los hechos del incidente. (Recorremos las partes: el repr de pydantic trunca.)
+    hilo = _texto_del_hilo(cap["reporte_contents"])
+    assert "target-00004" in hilo  # resultado de la herramienta realimentado.
+    assert "target-00005-bad" in hilo  # hechos del incidente.
+    assert "503" in hilo
 
 
 def test_parse_diagnosis_degrada_si_no_es_json():

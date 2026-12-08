@@ -45,26 +45,53 @@ def health():
     return "ok", 200
 
 
-# ── Diagnóstico con Gemini (el LLM EXPLICA; nunca decide la acción) ───────
-# Structured output: el LLM devuelve JSON con una forma fija, no texto libre.
-# Ganamos campos usables (severidad, confianza) y algo evaluable/registrable.
-# OJO principio de oro: severidad/confianza son INFORMATIVOS; el policy gate
-# NO los lee. El LLM nunca influye en la acción, solo explica.
-def _build_diag_prompt(incident: dict) -> str:
+# ── Diagnóstico con Gemini (el LLM EXPLICA y OBSERVA; nunca decide la acción) ─
+# Dos conceptos agénticos combinados, con el PRINCIPIO DE ORO intacto:
+#   1) FUNCTION CALLING (tool use): le ofrecemos al modelo una herramienta de
+#      SOLO LECTURA (list_revisions_health). El modelo PIDE ejecutarla; NUESTRO
+#      código la ejecuta y le devuelve el resultado (bucle ReAct). El modelo
+#      observa el estado real, pero NUNCA toca la nube ni remedia: eso es de la
+#      política determinista.
+#   2) STRUCTURED OUTPUT: la respuesta final es JSON con forma fija (campos
+#      usables: severidad, confianza). severidad/confianza son INFORMATIVOS; el
+#      policy gate NO los lee -> el LLM no influye en la acción.
+# Van en DOS FASES porque la API no combina 'tools' con JSON mode en la misma
+# llamada: primero OBSERVAR (con herramientas), luego REPORTAR (JSON, sin ellas).
+
+# Cota del bucle de herramientas: evita bucles infinitos y acota coste/latencia
+# (el diagnóstico es best-effort y no debe demorar la cura).
+MAX_TOOL_HOPS = int(os.environ.get("MAX_TOOL_HOPS", "3"))
+
+
+def _contexto_incidente(incident: dict) -> str:
     labels = incident.get("resource", {}).get("labels", {})
     mlabels = incident.get("metric", {}).get("labels", {})
-    contexto = (
+    return (
         f"servicio: {labels.get('service_name')}\n"
         f"revisión afectada: {labels.get('revision_name')}\n"
         f"código HTTP: {mlabels.get('response_code')} (clase {mlabels.get('response_code_class')})\n"
         f"valor observado: {incident.get('observed_value')} (umbral {incident.get('threshold_value')})\n"
         f"resumen: {incident.get('summary', '')}"
     )
+
+
+def _prompt_observacion(incident: dict) -> str:
+    """Fase 1: hechos + invitación a usar la herramienta de solo lectura."""
     return (
         "Eres un SRE experto. Un servicio en Google Cloud Run está sirviendo errores.\n"
-        f"Datos del incidente:\n{contexto}\n\n"
-        "Explica la causa MÁS PROBABLE y qué debería revisar un humano. NO propongas "
-        "ejecutar acciones: de la remediación se encarga una política automática.\n\n"
+        f"Datos del incidente:\n{_contexto_incidente(incident)}\n\n"
+        "Tienes una herramienta de SOLO LECTURA, list_revisions_health, para "
+        "inspeccionar qué revisiones del servicio existen y si están sanas (Ready). "
+        "Úsala si te ayuda a explicar la causa. NO propongas ejecutar acciones: de "
+        "la remediación se encarga una política automática."
+    )
+
+
+def _prompt_reporte() -> str:
+    """Fase 2: pide el diagnóstico final en JSON (structured output)."""
+    return (
+        "Con todo lo que sabes del incidente (y lo que hayas observado con la "
+        "herramienta), redacta el diagnóstico final.\n"
         "Responde SOLO con un objeto JSON con estas claves exactas:\n"
         '  "causa_probable": string (2-3 frases, en español),\n'
         '  "severidad": uno de "baja" | "media" | "alta",\n'
@@ -98,19 +125,96 @@ def _parse_diagnosis(text: str | None) -> dict:
         }
 
 
+def _diag_tool():
+    """Declaración de la herramienta que ofrecemos al modelo (SOLO lectura)."""
+    from google.genai import types as genai_types
+
+    return genai_types.Tool(function_declarations=[
+        genai_types.FunctionDeclaration(
+            name="list_revisions_health",
+            description=(
+                "Lista las revisiones del servicio de Cloud Run indicado y si cada "
+                "una está Ready (sana). Solo lectura; no cambia nada."
+            ),
+            parameters=genai_types.Schema(
+                type=genai_types.Type.OBJECT,
+                properties={
+                    "service": genai_types.Schema(
+                        type=genai_types.Type.STRING,
+                        description="nombre del servicio de Cloud Run a inspeccionar",
+                    ),
+                },
+                required=["service"],
+            ),
+        )
+    ])
+
+
+# Mapa nombre->ejecutor. SOLO funciones de lectura: el modelo jamás remedia.
+_TOOL_HANDLERS = {
+    "list_revisions_health": lambda args: list_revisions_health(args.get("service", "")),
+}
+
+
+def _ejecutar_tool(call) -> dict:
+    """Ejecuta (en NUESTRO código) la herramienta que el modelo pidió. Si no la
+    conocemos o falla, devolvemos un error estructurado en vez de tumbar el flujo."""
+    handler = _TOOL_HANDLERS.get(call.name)
+    if handler is None:
+        return {"error": f"herramienta desconocida: {call.name}"}
+    try:
+        return handler(dict(call.args or {}))
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
+
+
 def diagnose(incident: dict) -> dict:
     # Import perezoso: si la librería/credenciales fallan, no tumba el arranque.
     from google import genai
     from google.genai import types as genai_types
 
     client = genai.Client(vertexai=True, project=PROJECT, location=GEMINI_LOCATION)
-    resp = client.models.generate_content(
+    contents = [genai_types.Content(
+        role="user", parts=[genai_types.Part(text=_prompt_observacion(incident))]
+    )]
+
+    # FASE 1 — OBSERVAR (bucle ReAct). El modelo puede PEDIR la herramienta de solo
+    # lectura; nuestro código la ejecuta y le devuelve el resultado. Acotado por
+    # MAX_TOOL_HOPS. Desactivamos el 'automatic function calling' del SDK a
+    # propósito: queremos que la ejecución pase por NUESTRO código (principio de oro).
+    tool = _diag_tool()
+    tool_cfg = genai_types.GenerateContentConfig(
+        tools=[tool],
+        automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(disable=True),
+    )
+    for _ in range(MAX_TOOL_HOPS):
+        resp = client.models.generate_content(
+            model=GEMINI_MODEL, contents=contents, config=tool_cfg
+        )
+        calls = resp.function_calls or []
+        if not calls:
+            break
+        cand = resp.candidates[0] if resp.candidates else None
+        if cand is not None and cand.content is not None:
+            contents.append(cand.content)  # turno del modelo (function_call).
+        respuestas = [
+            genai_types.Part.from_function_response(name=c.name or "", response=_ejecutar_tool(c))
+            for c in calls
+        ]
+        contents.append(genai_types.Content(role="user", parts=respuestas))
+
+    # FASE 2 — REPORTAR. Con el hilo ya enriquecido por las observaciones, pedimos
+    # el diagnóstico en JSON (structured output). SIN tools: JSON mode y function
+    # calling no se combinan en la misma llamada.
+    contents.append(genai_types.Content(
+        role="user", parts=[genai_types.Part(text=_prompt_reporte())]
+    ))
+    final = client.models.generate_content(
         model=GEMINI_MODEL,
-        contents=_build_diag_prompt(incident),
-        # JSON mode: fuerza al modelo a devolver JSON parseable (structured output).
+        contents=contents,
         config=genai_types.GenerateContentConfig(response_mime_type="application/json"),
     )
-    return _parse_diagnosis(resp.text)
+    return _parse_diagnosis(final.text)
 
 
 # ── Control de Cloud Run (las "manos") ───────────────────────────────────
@@ -122,6 +226,29 @@ def list_revisions(service: str):
     client = run_v2.RevisionsClient()
     parent = f"projects/{PROJECT}/locations/{REGION}/services/{service}"
     return list(client.list_revisions(parent=parent))
+
+
+def list_revisions_health(service: str) -> dict:
+    """Herramienta de SOLO LECTURA para el modelo (function calling): qué
+    revisiones hay y si están sanas (Ready). Reutiliza list_revisions (sin IAM
+    nuevo) y devuelve algo compacto y serializable a JSON (lo exige la respuesta
+    de función de Gemini). Si la consulta falla, devuelve un error estructurado
+    en vez de romper el diagnóstico (que es best-effort)."""
+    try:
+        revs = [
+            {
+                "revision": _short(r.name),
+                "ready": any(
+                    c.type_ == "Ready"
+                    and c.state == run_v2.Condition.State.CONDITION_SUCCEEDED
+                    for c in r.conditions
+                ),
+            }
+            for r in list_revisions(service)
+        ]
+        return {"service": service, "revisions": revs}
+    except Exception as e:  # noqa: BLE001
+        return {"service": service, "error": str(e)}
 
 
 def pick_last_healthy(revisions, bad_revision: str):
