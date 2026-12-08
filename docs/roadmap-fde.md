@@ -69,12 +69,38 @@
 
 **La tensión que hay que saber explicar:** "el LLM nunca actúa" (principio de oro) es un patrón senior válido para acciones irreversibles. Pero el mercado también espera "el LLM llama herramientas acotadas con human-in-the-loop + guardrails". El diferenciador senior es **saber los dos y cuándo aplica cada uno**, no solo codear uno. Hoy solo tenemos código del primero.
 
-**Huecos a añadir al pilot (por ROI de mercado)**
-1. **Function calling + structured outputs:** que `diagnose()` devuelva JSON con *schema* en vez de texto, y una *tool* de solo lectura (p. ej. "leer logs") que el LLM pueda invocar. Cubre 2 ítems del aviso con poco código.
-2. **Reescribir el flujo diagnose→decide→verify en LangGraph:** fluidez con el framework más nombrado, sin tirar el gate determinista.
-3. **Exponer las acciones del agente por MCP.**
-4. **Pilar Conocimiento (RAG)** tal cual está planeado: RAG + embeddings + vector DB + router de golpe.
-5. **Multi-agente/A2A (opcional, más tarde):** diagnose y remediate como dos agentes que colaboran.
+**Plan integrado: cada hueco se absorbe en un pilar (orden de ejecución)**
+
+Filosofía: NO un "pilar de amplitud" aparte, sino un **único agente end-to-end** que acumula las capacidades. Un sistema integrado que lo hace todo junto vale más —y es más señal senior— que demos sueltas.
+
+1. **Fundacional — function calling + structured outputs:** `diagnose()` devuelve JSON con *schema*; el LLM puede invocar una *tool de solo lectura* (p. ej. "leer logs") para reunir evidencia. Respeta el principio de oro (tool read-only = sin acciones). Pequeño y hace más ricos todos los pilares siguientes.
+2. **Observabilidad:** trazas/spans del flujo, incluidas las tool calls + TTFT.
+3. **Evaluación:** graduar el diagnóstico estructurado + el uso correcto de la tool.
+4. **Seguridad:** guardrails envuelven inputs/outputs del function calling (prompt injection en los args).
+5. **Conocimiento (RAG):** recuperar el *runbook* del tipo de incidente para anclar el diagnóstico; embeddings + vector DB; router barato→caro por confianza.
+6. **LangGraph:** reescribir diagnose→decide→verify como grafo (el gate determinista = nodo/condicional).
+7. **MCP:** exponer las tools del agente (rollback, logs) como servidor MCP.
+
+**Los dos que no encajan — demos de aprendizaje (al final; si sobran, se quitan y queda la lección):**
+- **Multi-agente / A2A:** partir en "diagnosticador" + "remediador". Para este problema un agente basta → se construye para *ver el patrón* y aprender a reconocer la sobre-ingeniería.
+- **Knowledge Graph / Text-to-SQL** sobre los incidentes: datos pocos y estructurados → no lo pide el problema. Demo mínima para tocarlo; lección: tablas → consulta (SQL/API), no vectorizar.
+
+> Regla que practicamos: añade cada pieza donde **se gane su sitio**. Saber qué NO añadir (y quitar lo que sobra) es criterio senior.
+
+---
+
+## 🧭 Perfiles: FDE vs AI Engineer especialista
+
+El roadmap FDE **es el temario de AI Engineering**, por eso cualquier aviso de "AI/Agentic Engineer" mapea sobre él. La diferencia entre perfiles no es *qué* saben, es **la forma del rol** y **la profundidad**:
+
+- **FDE:** de cara al cliente. Primer trabajo = **descubrir** (acotar un caso valioso/factible/medible en un lío de requisitos). Full-stack **generalista**: levanta el sistema entero con componentes gestionados, de punta a punta. Sesgo a **amplitud**.
+- **AI Engineer especialista** (p. ej. el aviso de Haulmer): interno, construye el producto agéntico. Sesgo a **profundidad** en el stack agéntico (frameworks, multi-agente, RAG avanzado).
+
+**¿El FDE maneja todo el stack o se apoya en un especialista?** Lo maneja él mismo, pero a **profundidad de ensamblaje**, no de investigación. La división es por **profundidad**, no por área (los 3 niveles de arriba):
+- 🔨 **Construir (el FDE, solo):** function calling, agentes, frameworks, RAG, embeddings, vector DB, MCP, tools, memoria, evals, tracing, guardrails, despliegue. Casi todo.
+- 👀 **Apoyarse en especialista:** entrenar/fine-tunear modelos, optimización de inferencia (vLLM, cuantización), KG a gran escala, infra de serving novedosa. Capas research-grade.
+
+En la práctica, en una cuenta el **FDE suele SER el ingeniero de IA**. La seniority sube la vara de profundidad en el slice agéntico, pero sigue siendo "construir con herramientas", no "investigar modelos".
 
 ---
 
