@@ -1,0 +1,170 @@
+# Mapa de aprendizaje FDE — sobre el pilot `cloud-run-ai-sre-agent`
+
+> **Respaldo de estudio.** El [roadmap FDE](https://github.com/amitshekhariitbhu/forward-deployed-engineer-roadmap) dice **qué** saber; este pilot (agente SRE self-healing en Cloud Run) es **dónde** lo practicamos.
+> **Objetivo:** aprender cada concepto como **patrón transferible**, no como "código de GCP". El pilot es el vehículo, no el destino: el entregable real puede ser un pipeline, un script, un job batch u otro cloud.
+
+---
+
+## Cómo usar este mapa — 3 niveles de prioridad
+
+- 🔨 **Construir** (profundo, sobre el pilot): lo que un proyecto real te obliga a dominar.
+- 📖 **Leer** (conceptual, ~1 blog): fundamentos para razonar y decidir, no para construir.
+- 👀 **Saber que existe** (aparcar): especialización que hoy no necesitas; reconócela.
+
+> Regla FDE: **amplitud sobre profundidad.** No dominas los 15 steps; reconoces los 15 y dominas el *slice* que tu proyecto exige. **El problema del cliente filtra el roadmap por ti.**
+
+---
+
+## El plan por pilares (orden acordado)
+
+| Pilar | Steps del roadmap | Estado |
+|---|---|---|
+| **Calidad** | (CI/CD, tests, lint) | ✅ hecho |
+| **Robustez** | puertas de deploy, colas | 🔄 cerrando (gate de tráfico pendiente) |
+| **Observabilidad** | Step 8 (traces/SLI/SLO) | ⬜ siguiente |
+| **Evaluación** | Step 8 (evals/judge) | 🟡 base hecha (`run_evals.py`) |
+| **Seguridad** | Step 9 | ⬜ |
+| **Conocimiento** | Steps 3, 5, 12 (RAG/router) | ⬜ |
+
+**Método diario:** (1) teoría del roadmap → (2) construir en el pilot → (3) anotar "cómo escala".
+
+> **Insight clave (2026-12-08):** los 15 steps del FDE cubren el **motor de IA**; Robustez (retry, dead-letter, idempotencia, timeouts, gate de tráfico) es el **chasis de ingeniería clásica** sobre el que va montado. No es un step del roadmap — vive en la fase `Harden` del ciclo y en Step 12 (system design). Un FDE bueno sabe que "montar IA" = IA **+** un sistema fiable que la sostiene. Solo con los pilares FDE no basta.
+
+---
+
+## 🫀 La columna vertebral: el Principio de Oro
+
+> **El LLM EXPLICA / redacta. La política determinista + un humano ACTÚAN.**
+
+El LLM nunca toca el camino de una acción irreversible. Así, una alucinación, como mucho, da un texto impreciso (inocuo) — **nunca** una acción destructiva. Transferible a **todo**: en un ERP, el LLM *redacta* la orden de compra y una política + persona la *aprueban* antes de escribir.
+
+---
+
+## El roadmap completo (Steps 0–14)
+
+### Step 0 — Must Know 📖
+Vistazo a LLM, RAG, MCP, Agente, Fine-tuning, Quantization. El vocabulario base.
+
+### Step 1 — AI/ML Essentials 👀
+Teoría de ML: supervisado/no supervisado, train/val/test, precision vs recall, redes y activaciones, gradiente. *Reconocer; no se construye en el pilot.*
+
+### Step 2 — Cómo funcionan los LLM 📖
+Tokens, embeddings, atención/transformers, temperatura, top-k/top-p, context window, **alucinación**. **Clave:** la alucinación es *por qué* existe el principio de oro.
+
+### Step 3 — Elegir el modelo + routing 🔨 *(Conocimiento)*
+SLM / modelos de razonamiento / MoE / multimodal. **Router**: barato→caro (escala a modelo caro solo si baja la confianza). → en el pilot: `GEMINI_MODEL` es el punto de inyección.
+
+### Step 4 — Prompt & Context engineering 🔨
+System prompt, in-context learning, chain-of-thought, prompt caching. → en el pilot: el prompt de `diagnose()` y la restricción "no propongas acciones" (defensa en profundidad, no garantía).
+
+### Step 5 — RAG sobre datos del cliente 🔨 *(Conocimiento)*
+Embeddings, vector DB, ANN/HNSW, chunking, rerankers, hybrid search (BM25 + denso), HyDE. **Lección:** RAG es para datos **no estructurados**; para tablas, se consulta (SQL/API), no se vectoriza.
+
+### Step 6 — Agentes y tools 🔨 *(núcleo)*
+Function calling, **tools acotadas** (no SQL libre), ReAct, plan-and-execute, reflection, **human-in-the-loop**, MCP, multi-agente. → en el pilot: `diagnose()` (razona) + `decide_and_remediate()` (actúa); el **escalado a humano** = human-in-the-loop.
+
+### Step 7 — Agentic engineering 🔨
+Harness/loop engineering, LangChain/LangGraph, **Claude Code**, Cursor. → lo estamos usando para construir el pilot.
+
+### Step 8 — Evaluación y Observabilidad 🔨 *(tu diferenciador — MAR+MIE)*
+- **Evals:** golden set, **LLM-as-judge**, graders, umbrales, flywheel. Offline (puerta CI) vs online (muestra de tráfico vivo).
+- **Observabilidad:** **trace** (viaje completo de 1 petición), **span** (cada paso con su duración), métricas (latencia, **TTFT**, coste), **SLI/SLO**, drift.
+→ en el pilot: `run_evals.py` + OpenTelemetry (cada incidente = una traza).
+
+### Step 9 — Seguridad y confianza 🔨 *(JUE)*
+**Guardrails**, **prompt injection** (y defensas), jailbreaking, data poisoning. **Lección:** el guardrail va **fuera** del prompt; la **autorización** vive en el código/datos, **nunca** en el LLM. → en el pilot: filtro de input + IAM mínimo + arreglar el `Dockerfile` (hoy corre como **root**).
+
+### Step 10 — Latencia y coste en producción 📖 (concepto) / 👀 (interior)
+Concepto útil: **prefill vs decode**, **first-token latency (TTFT)**, coste/consulta → alimentan tus SLI/SLO. Interior (KV cache, PagedAttention, vLLM, quantization) → aparcar: usamos modelo **gestionado** (Vertex).
+
+### Step 11 — Fine-tuning 👀
+LoRA, QLoRA, prefix tuning, destilación, RLHF, DPO. *No tocamos: no entrenamos modelo propio.*
+
+### Step 12 — System design e infra 📖 / 🔨
+Model serving, **LLM gateway** (caché semántico / fallback — opcional VIE), GPUs/TPU/LPU, cloud vs on-device. → la arquitectura event-driven del pilot **es** system design.
+
+### Step 13 — Caso real: Voice AI agent 👀
+Agente de voz (latencia voz-a-voz, barge-in, telefonía). *Otro caso de uso; el nuestro es SRE self-healing — mismo método, distinto dominio.*
+
+### Step 14 — Entrevistas FDE 📖
+Coding con agentes, AI system design (trade-offs calidad/latencia/coste/seguridad), **escenarios de cliente** (preguntar, definir éxito, elegir enfoque).
+
+---
+
+## 🔁 El ciclo FDE (lifecycle) — cómo abordar CUALQUIER cliente
+
+`Discover → Learn toolbox → Prototype → Prove value → Harden → Deploy → Ship`
+
+- **"Integra IA" es un deseo, no un problema.** Tu primer trabajo (Discover) es acotar **UN** caso valioso, factible y **medible**.
+- Aterriza con una **victoria segura** (p. ej. solo lectura), prueba valor con **números** (evals), y **solo entonces** expande a acciones (con aprobación humana).
+
+---
+
+## 📖 Glosario rápido (tus dudas, en una línea)
+
+**LLM / base**
+- **Token:** trozo de texto (≈ sílaba/palabra) que el modelo procesa; se paga por token.
+- **Embedding:** convertir texto en un vector de números para comparar significado.
+- **Context window:** cuánto texto "ve" el modelo de una vez (limitado).
+- **Temperatura:** mando de aleatoriedad; baja = más determinista.
+- **Autoregresivo:** predice el siguiente token uno a uno.
+- **Alucinación:** afirmar con confianza algo no respaldado por los datos.
+
+**Conocimiento (RAG)**
+- **RAG:** recuperar datos reales y dárselos al LLM para que no invente.
+- **Vector DB:** base de datos que busca por **significado** (vectores), no por palabra exacta.
+- **Chunking:** trocear documentos para indexarlos/recuperarlos.
+- **Reranker:** reordena los resultados recuperados por relevancia.
+- **Grounding:** anclar la respuesta en una fuente citada y verificable.
+
+**Agentes**
+- **Agente:** LLM + herramientas + un bucle para lograr un objetivo.
+- **Function calling / tool:** función acotada que el LLM puede invocar (con params).
+- **ReAct:** patrón razona-actúa-observa en bucle.
+- **Human-in-the-loop:** el agente se detiene y un humano aprueba/decide.
+- **MCP:** protocolo estándar para conectar agentes con herramientas/datos.
+
+**Evaluación**
+- **Eval:** medir con números si la IA se porta bien.
+- **Golden set:** lista fija de casos (pregunta + respuesta correcta) de referencia.
+- **LLM-as-judge:** un 2º LLM que puntúa la respuesta contra una rúbrica.
+- **Grader:** la función que corrige un caso (código simple o el juez).
+- **Fidelidad (faithfulness):** ¿la respuesta se apoya solo en el dato real?
+- **Flywheel:** un fallo real → se vuelve caso nuevo del golden set → mejora.
+
+**Observabilidad**
+- **Trace:** la historia completa de **una** petición, de principio a fin.
+- **Span:** **un paso** dentro de la traza, con su duración.
+- **TTFT:** *time to first token* — cuánto tarda el usuario en empezar a ver respuesta.
+- **SLI:** el número que **mides** (p. ej. "95% responde < 3 s").
+- **SLO:** el objetivo al que te **comprometes** (p. ej. "99% < 5 s").
+- **Drift:** el modelo/datos cambian con el tiempo y empeora sin tocar nada.
+
+**Seguridad**
+- **Prompt injection:** texto malicioso que intenta secuestrar al LLM ("ignora instrucciones…").
+- **Guardrail:** control que valida input/output **fuera** del prompt.
+- **Jailbreak:** engañar al modelo para saltarse sus reglas.
+- **Mínimo privilegio:** dar solo los permisos justos, ni uno más.
+
+**Infra IA**
+- **Router de modelos:** elegir modelo barato y escalar a caro si hace falta.
+- **Gateway LLM:** capa delante del modelo (caché, fallback, control de coste).
+
+---
+
+## ❓ Mis dudas abiertas (rellenar e ir resolviendo)
+
+> Apunta aquí lo que no te quede claro; lo vamos cerrando día a día.
+
+- [ ] (ejemplo) ¿Cómo se "envuelve" un paso en un span en la práctica?
+- [x] **(resuelta 2026-12-08)** ¿Qué son los segundos del `retry_policy`? → NO es un timeout de la petición; es la **espera entre reintentos** (exponential backoff): empieza en `minimum_backoff` (10s) y crece ~x2 hasta toparse en `maximum_backoff` (600s). Suelo = "no atosigues"; techo = "no te rindas pero no te vuelvas loco". El nº de intentos lo corta `max_delivery_attempts` (dead-letter), no el backoff.
+- [ ] 
+- [ ] 
+
+---
+
+## ✅ Progreso real del pilot (se actualiza)
+
+- **Calidad:** ✅ ruff, mypy, pip-audit, pytest, checkov, terraform validate, branch protection, harness de evals offline.
+- **Robustez:** ✅ dead-letter + retry · ✅ smoke autenticado · ⏳ gate de tráfico (pendiente).
+- **Observabilidad / Evaluación / Seguridad / Conocimiento:** ⬜ por recorrer con el método.
