@@ -100,20 +100,25 @@ def test_decide_escala_sin_revision_sana(monkeypatch):
 
 
 # ── eval de "plumbing" del diagnostico (mock de Gemini; NO llama al LLM real) ──
-def test_diagnose_arma_prompt_con_el_incidente_y_devuelve_texto(monkeypatch):
-    """No evalua la CALIDAD de Gemini (eso es un harness offline), sino que
-    diagnose() alimente al modelo con los hechos del incidente y devuelva su
-    texto limpio. Mockeamos el cliente: determinista, sin red, apto para CI.
+def test_diagnose_estructurado_arma_prompt_y_parsea_json(monkeypatch):
+    """No evalua la CALIDAD de Gemini (eso es un harness offline), sino el
+    'plumbing': que diagnose() alimente al modelo con los hechos del incidente,
+    pida JSON (structured output) y parsee la respuesta a un dict estable.
+    Mockeamos el cliente: determinista, sin red, apto para CI.
     """
     import google.genai as genai_mod
 
     capturado = {}
 
     class _FakeModels:
-        def generate_content(self, model, contents):
+        def generate_content(self, model, contents, config=None):
             capturado["model"] = model
             capturado["prompt"] = contents
-            return types.SimpleNamespace(text="  causa probable: imagen rota  ")
+            capturado["config"] = config
+            return types.SimpleNamespace(
+                text='{"causa_probable": "imagen rota", "severidad": "alta", '
+                '"que_revisar": ["logs de la revision"], "confianza": 0.7}'
+            )
 
     class _FakeClient:
         def __init__(self, **kwargs):
@@ -132,7 +137,22 @@ def test_diagnose_arma_prompt_con_el_incidente_y_devuelve_texto(monkeypatch):
 
     out = main.diagnose(incident)
 
-    assert out == "causa probable: imagen rota"  # texto del modelo, ya stripped.
+    # structured output: dict estable con los campos esperados.
+    assert out["causa_probable"] == "imagen rota"
+    assert out["severidad"] == "alta"
+    assert out["que_revisar"] == ["logs de la revision"]
+    assert out["confianza"] == 0.7
     assert capturado["kwargs"].get("vertexai") is True  # usa Vertex.
+    # pidio JSON mode (structured output), no texto libre.
+    assert capturado["config"].response_mime_type == "application/json"
     for hecho in ("target", "target-00005-bad", "503"):
         assert hecho in capturado["prompt"]  # el prompt lleva los hechos del incidente.
+
+
+def test_parse_diagnosis_degrada_si_no_es_json():
+    # Si el modelo no devuelve JSON valido, no tumbamos el flujo: texto crudo.
+    out = main._parse_diagnosis("esto no es json")
+    assert out["causa_probable"] == "esto no es json"
+    assert out["severidad"] == "desconocida"
+    assert out["que_revisar"] == []
+    assert out["confianza"] is None

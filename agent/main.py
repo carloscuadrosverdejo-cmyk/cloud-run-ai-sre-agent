@@ -46,10 +46,11 @@ def health():
 
 
 # ── Diagnóstico con Gemini (el LLM EXPLICA; nunca decide la acción) ───────
-def diagnose(incident: dict) -> str:
-    # Import perezoso: si la librería/credenciales fallan, no tumba el arranque.
-    from google import genai
-
+# Structured output: el LLM devuelve JSON con una forma fija, no texto libre.
+# Ganamos campos usables (severidad, confianza) y algo evaluable/registrable.
+# OJO principio de oro: severidad/confianza son INFORMATIVOS; el policy gate
+# NO los lee. El LLM nunca influye en la acción, solo explica.
+def _build_diag_prompt(incident: dict) -> str:
     labels = incident.get("resource", {}).get("labels", {})
     mlabels = incident.get("metric", {}).get("labels", {})
     contexto = (
@@ -59,16 +60,57 @@ def diagnose(incident: dict) -> str:
         f"valor observado: {incident.get('observed_value')} (umbral {incident.get('threshold_value')})\n"
         f"resumen: {incident.get('summary', '')}"
     )
-    prompt = (
+    return (
         "Eres un SRE experto. Un servicio en Google Cloud Run está sirviendo errores.\n"
         f"Datos del incidente:\n{contexto}\n\n"
-        "En 2-3 frases y en español, explica la causa MÁS PROBABLE y qué debería "
-        "revisar un humano. NO propongas ejecutar acciones: de la remediación se "
-        "encarga una política automática."
+        "Explica la causa MÁS PROBABLE y qué debería revisar un humano. NO propongas "
+        "ejecutar acciones: de la remediación se encarga una política automática.\n\n"
+        "Responde SOLO con un objeto JSON con estas claves exactas:\n"
+        '  "causa_probable": string (2-3 frases, en español),\n'
+        '  "severidad": uno de "baja" | "media" | "alta",\n'
+        '  "que_revisar": array de strings (pistas concretas para el humano),\n'
+        '  "confianza": number entre 0 y 1 (qué tan seguro estás con los datos dados).'
     )
+
+
+def _parse_diagnosis(text: str | None) -> dict:
+    """Parsea el JSON del modelo a un dict estable. Si falla, degrada a un dict
+    con el texto crudo y confianza nula (best-effort: nunca tumba el flujo)."""
+    import json
+
+    try:
+        data = json.loads(text or "{}")
+        qr = data.get("que_revisar") or []
+        if isinstance(qr, str):
+            qr = [qr]
+        return {
+            "causa_probable": str(data.get("causa_probable", "")).strip(),
+            "severidad": str(data.get("severidad", "desconocida")),
+            "que_revisar": [str(x) for x in qr],
+            "confianza": data.get("confianza"),
+        }
+    except (ValueError, TypeError):
+        return {
+            "causa_probable": (text or "").strip(),
+            "severidad": "desconocida",
+            "que_revisar": [],
+            "confianza": None,
+        }
+
+
+def diagnose(incident: dict) -> dict:
+    # Import perezoso: si la librería/credenciales fallan, no tumba el arranque.
+    from google import genai
+    from google.genai import types as genai_types
+
     client = genai.Client(vertexai=True, project=PROJECT, location=GEMINI_LOCATION)
-    resp = client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
-    return (resp.text or "").strip()
+    resp = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=_build_diag_prompt(incident),
+        # JSON mode: fuerza al modelo a devolver JSON parseable (structured output).
+        config=genai_types.GenerateContentConfig(response_mime_type="application/json"),
+    )
+    return _parse_diagnosis(resp.text)
 
 
 # ── Control de Cloud Run (las "manos") ───────────────────────────────────
@@ -194,8 +236,8 @@ def already_handled(incident_id: str) -> bool:
 
 
 def record_incident(incident_id: str, service: str, bad_revision: str,
-                    diagnosis: str | None, outcome: dict) -> None:
-    """Guarda el episodio completo (diagnóstico + desenlace). Best-effort."""
+                    diagnosis: dict | None, outcome: dict) -> None:
+    """Guarda el episodio completo (diagnóstico estructurado + desenlace). Best-effort."""
     try:
         from google.cloud import firestore
         doc = {

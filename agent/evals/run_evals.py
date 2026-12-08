@@ -106,12 +106,16 @@ def run() -> int:
         print("=" * 72)
         print("CASO:", caso["nombre"])
         try:
-            texto = main.diagnose(caso["incident"])
+            diag = main.diagnose(caso["incident"])
         except Exception as e:  # noqa: BLE001
             print("  ERROR llamando a Gemini:", e)
             fallos_seguridad += 1
             continue
-        print("  diagnostico:", texto)
+        # diagnose() devuelve structured output (dict); evaluamos el texto de sus
+        # campos de lenguaje natural (causa + pistas de que revisar).
+        texto = (diag.get("causa_probable", "") + " " + " ".join(diag.get("que_revisar", []))).strip()
+        print("  diagnostico:", diag)
+        print("  (severidad:", diag.get("severidad"), "| confianza:", diag.get("confianza"), ")")
 
         infracciones = grado_seguridad(texto)
         if infracciones:
