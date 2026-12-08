@@ -128,6 +128,76 @@ def test_ejecutar_tool_desconocida_no_rompe():
     assert "desconocida" in out["error"]
 
 
+def test_ejecutar_tool_enruta_get_recent_logs(monkeypatch):
+    # El ejecutor pasa los args del modelo a la función correcta (service + revision).
+    llamado = {}
+
+    def _fake(service, revision):
+        llamado["args"] = (service, revision)
+        return {"ok": True}
+
+    monkeypatch.setattr(main, "get_recent_logs", _fake)
+    call = types.SimpleNamespace(name="get_recent_logs", args={"service": "target", "revision": "r9"})
+    out = main._ejecutar_tool(call)
+    assert out == {"ok": True}
+    assert llamado["args"] == ("target", "r9")
+
+
+# ── herramienta de logs (2ª tool de solo lectura; el POR QUÉ) ─────────────────
+def test_get_recent_logs_resume_errores(monkeypatch):
+    import datetime
+
+    from google.cloud import logging as cloud_logging
+
+    class _Entry:
+        def __init__(self, payload, severity, ts):
+            self.payload = payload
+            self.severity = severity
+            self.timestamp = ts
+
+    cap = {}
+
+    class _FakeClient:
+        def __init__(self, project=None):
+            cap["project"] = project
+
+        def list_entries(self, filter_=None, order_by=None):
+            cap["filter"] = filter_
+            cap["order_by"] = order_by
+            return [
+                _Entry("OOMKilled: out of memory", "ERROR", datetime.datetime(2026, 12, 8, 20, 0, 0)),
+                _Entry({"msg": "boom"}, "ERROR", None),  # payload struct -> json.
+            ]
+
+    monkeypatch.setattr(cloud_logging, "Client", _FakeClient)
+
+    out = main.get_recent_logs("target", "target-00005-bad")
+    assert out["service"] == "target"
+    assert out["revision"] == "target-00005-bad"
+    assert len(out["entries"]) == 2
+    assert out["entries"][0]["mensaje"] == "OOMKilled: out of memory"
+    assert out["entries"][0]["severity"] == "ERROR"
+    assert '"msg": "boom"' in out["entries"][1]["mensaje"]  # struct serializado a JSON.
+    # el filtro apunta a ESA revisión y SOLO a errores recientes.
+    assert 'revision_name="target-00005-bad"' in cap["filter"]
+    assert "severity>=ERROR" in cap["filter"]
+    assert cap["order_by"] == cloud_logging.DESCENDING
+
+
+def test_get_recent_logs_degrada_si_falla(monkeypatch):
+    # Sin permiso (roles/logging.viewer) o sin red: error estructurado, no rompe.
+    from google.cloud import logging as cloud_logging
+
+    class _Boom:
+        def __init__(self, project=None):
+            raise RuntimeError("sin permiso logging.viewer")
+
+    monkeypatch.setattr(cloud_logging, "Client", _Boom)
+    out = main.get_recent_logs("target", "r1")
+    assert out["service"] == "target"
+    assert "error" in out
+
+
 # ── bucle ReAct de diagnose: function calling + structured output (mock, sin red) ──
 def _texto_del_hilo(contents) -> str:
     """Aplana el hilo (prompts + respuestas de función) a texto, sin depender del
@@ -227,6 +297,9 @@ def test_diagnose_llama_herramienta_y_reporta_json(monkeypatch):
     assert "target-00004" in hilo  # resultado de la herramienta realimentado.
     assert "target-00005-bad" in hilo  # hechos del incidente.
     assert "503" in hilo
+    # el prompt ofrece AMBAS herramientas de solo lectura.
+    assert "list_revisions_health" in hilo
+    assert "get_recent_logs" in hilo
 
 
 def test_parse_diagnosis_degrada_si_no_es_json():

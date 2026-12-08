@@ -18,10 +18,14 @@ locals {
   #   run.admin       -> mover tráfico / listar revisiones del target (remediar)
   #   aiplatform.user -> llamar a Gemini en Vertex (diagnóstico)
   #   datastore.user  -> leer/escribir incidentes en Firestore (memoria)
+  #   logging.viewer  -> LEER logs de una revisión (herramienta get_recent_logs del
+  #                      diagnóstico). SOLO LECTURA: ni escribe ni configura logs.
+  #                      Mínimo privilegio: logging.viewer, NO logging.admin.
   agent_project_roles = [
     "roles/run.admin",
     "roles/aiplatform.user",
     "roles/datastore.user",
+    "roles/logging.viewer",
   ]
 }
 
