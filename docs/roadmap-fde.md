@@ -20,15 +20,61 @@
 | Pilar | Steps del roadmap | Estado |
 |---|---|---|
 | **Calidad** | (CI/CD, tests, lint) | ✅ hecho |
-| **Robustez** | puertas de deploy, colas | 🔄 cerrando (gate de tráfico pendiente) |
+| **Robustez** | puertas de deploy, colas | ✅ hecho (dead-letter + retry + gate de tráfico, verificado en vivo) |
 | **Observabilidad** | Step 8 (traces/SLI/SLO) | ⬜ siguiente |
 | **Evaluación** | Step 8 (evals/judge) | 🟡 base hecha (`run_evals.py`) |
 | **Seguridad** | Step 9 | ⬜ |
 | **Conocimiento** | Steps 3, 5, 12 (RAG/router) | ⬜ |
+| **Amplitud agéntica** | Steps 6, 7 | ⬜ gaps de mercado: function calling, structured outputs, LangGraph, MCP, multi-agente (ver «Alineación con el mercado») |
 
 **Método diario:** (1) teoría del roadmap → (2) construir en el pilot → (3) anotar "cómo escala".
 
 > **Insight clave (2026-12-08):** los 15 steps del FDE cubren el **motor de IA**; Robustez (retry, dead-letter, idempotencia, timeouts, gate de tráfico) es el **chasis de ingeniería clásica** sobre el que va montado. No es un step del roadmap — vive en la fase `Harden` del ciclo y en Step 12 (system design). Un FDE bueno sabe que "montar IA" = IA **+** un sistema fiable que la sostiene. Solo con los pilares FDE no basta.
+
+---
+
+## 🎯 Alineación con el mercado (qué piden las empresas)
+
+> Contraste con un aviso real (Senior AI Engineer, agentic AI). Los avisos son **checklists de amplitud**; el pilot da **profundidad** en lo más difícil de fingir: llevar un agente a producción con seguridad. Regla FDE: reconoce los 15 steps, domina el *slice* que tu proyecto exige, y añade amplitud con demos puntuales.
+
+**Mapa: competencia del aviso × FDE × pilot**
+
+| Competencia | FDE | En el pilot |
+|---|---|---|
+| Prompt Engineering | 4 | ✅ `diagnose()` |
+| Function Calling | 6 | ❌ evitado a propósito (principio de oro) |
+| Structured Outputs | 4/6 | ❌ `diagnose()` devuelve texto libre |
+| AI Agents / autonomía | 6 | ✅ agente self-healing event-driven |
+| Multi-agente / A2A / orquestación | 6 | ❌ single-agent |
+| Frameworks (LangChain/Graph, CrewAI, OpenAI SDK) | 7 | ❌ hand-rolled (Flask + google-genai) |
+| RAG / Advanced RAG | 5 | ⬜ pilar Conocimiento |
+| Embeddings / Vector DB | 5 | ⬜ pilar Conocimiento |
+| Knowledge Graphs | 5 | ❌ fuera de plan (nicho) |
+| Text-to-SQL | 5/6 | ❌ fuera de plan (lección: tablas → consulta, no vectorizar) |
+| MCP | 6 | ❌ |
+| Tool Calling / integración APIs | 6 | 🟡 llamamos a la API de Cloud Run, pero no dirigido por el LLM |
+| Memory Management | 3/12 | ✅ Firestore + idempotencia (fortaleza) |
+| Context Engineering | 4 | 🟡 contexto del incidente para el prompt |
+| Model Routing | 3 | ⬜ `GEMINI_MODEL` = punto de inyección |
+| Workflow management | 12 | ✅ pipeline event-driven |
+| Evaluación de agentes | 8 | 🟡 `run_evals.py` offline |
+| Tracing / Monitoring | 8 | ⬜ pilar Observabilidad |
+| Guardrails | 9 | ⬜ pilar Seguridad |
+| Despliegue en producción | 12 | ✅✅ CI/CD, WIF, Trivy, dead-letter, gate de tráfico |
+
+**Veredicto honesto**
+- **Fortalezas con artefactos:** producción/hardening, memoria + idempotencia, autonomía, arquitectura de seguridad (principio de oro), evals base. Lo caro de aprender y lo que distingue de un junior.
+- **Ya en el plan (solo ejecutar):** Observabilidad, Evaluación, Seguridad, Conocimiento (RAG + embeddings + vector DB + router). Tacha un bloque enorme del aviso.
+- **Huecos reales fuera del plan:** Function Calling + Structured Outputs, un framework (LangGraph), MCP, multi-agente/A2A. (Nicho: Knowledge Graphs, Text-to-SQL.)
+
+**La tensión que hay que saber explicar:** "el LLM nunca actúa" (principio de oro) es un patrón senior válido para acciones irreversibles. Pero el mercado también espera "el LLM llama herramientas acotadas con human-in-the-loop + guardrails". El diferenciador senior es **saber los dos y cuándo aplica cada uno**, no solo codear uno. Hoy solo tenemos código del primero.
+
+**Huecos a añadir al pilot (por ROI de mercado)**
+1. **Function calling + structured outputs:** que `diagnose()` devuelva JSON con *schema* en vez de texto, y una *tool* de solo lectura (p. ej. "leer logs") que el LLM pueda invocar. Cubre 2 ítems del aviso con poco código.
+2. **Reescribir el flujo diagnose→decide→verify en LangGraph:** fluidez con el framework más nombrado, sin tirar el gate determinista.
+3. **Exponer las acciones del agente por MCP.**
+4. **Pilar Conocimiento (RAG)** tal cual está planeado: RAG + embeddings + vector DB + router de golpe.
+5. **Multi-agente/A2A (opcional, más tarde):** diagnose y remediate como dos agentes que colaboran.
 
 ---
 
@@ -166,5 +212,6 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 ## ✅ Progreso real del pilot (se actualiza)
 
 - **Calidad:** ✅ ruff, mypy, pip-audit, pytest, checkov, terraform validate, branch protection, harness de evals offline.
-- **Robustez:** ✅ dead-letter + retry · ✅ smoke autenticado · ⏳ gate de tráfico (pendiente).
+- **Robustez:** ✅ dead-letter + retry · ✅ smoke autenticado (`/health`) · ✅ gate de tráfico (progressive delivery), verificado en vivo.
 - **Observabilidad / Evaluación / Seguridad / Conocimiento:** ⬜ por recorrer con el método.
+- **Amplitud agéntica (gaps de mercado):** ⬜ function calling, structured outputs, LangGraph, MCP, multi-agente — ver «Alineación con el mercado».
