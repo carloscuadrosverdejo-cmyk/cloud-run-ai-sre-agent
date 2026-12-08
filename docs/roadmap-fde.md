@@ -172,6 +172,56 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 ---
 
+## 🧩 Patrón reutilizable: el agente con herramientas (construido en 1a–1c)
+
+> Esto **no** es específico de Cloud Run. Es el **chasis** de casi cualquier agente. El dominio (SRE, CRM, soporte, finanzas…) cambia el "cuerpo"; el esqueleto se mantiene. Úsalo como plantilla mental ante cualquier proyecto agéntico.
+
+### El esqueleto de CUALQUIER agente
+
+```
+disparador → observar/razonar → decidir → actuar (CON CONTROL) → recordar
+             envuelto en:  robustez · evals · observabilidad · seguridad
+```
+
+### Las 3 piezas que añadimos (y qué resuelven en general)
+
+- **Structured output (1a):** el LLM responde en **JSON con campos fijos**, no texto libre. *Para qué, en general:* extraer datos **usables** (intención, prioridad, severidad, sentimiento), guardables, comparables y evaluables. Modo JSON = `response_mime_type="application/json"`. Los campos "de opinión" del LLM (severidad, confianza) son **informativos**: la lógica que actúa NO los lee.
+- **Function calling de solo lectura (1b + 1c):** declaras **herramientas** que el LLM puede **pedir**; **TU código** las ejecuta y le devuelve el resultado (bucle **ReAct**). De **solo lectura** para respetar el principio de oro. Dos tools hoy: `list_revisions_health` (el **QUÉ** falló) y `get_recent_logs` (el **POR QUÉ** falló).
+- **Dos fases (límite de la API):** no se combinan `tools` + JSON mode en una misma llamada → **fase 1 OBSERVAR** (con tools, y el *automatic function calling* del SDK **desactivado** para que ejecute tu código) + **fase 2 REPORTAR** (JSON, sin tools). Acotado por `MAX_TOOL_HOPS` para no hacer bucles infinitos.
+
+### Mapa a otro dominio (ejemplo: integración con un CRM)
+
+| Patrón | En el pilot (SRE) | En un agente de CRM |
+|---|---|---|
+| **Disparador** | alerta Monitoring → Pub/Sub | webhook del CRM (nuevo lead/ticket) |
+| **Observar** (tools solo lectura) | ver revisiones / logs | leer historial, pedidos, tickets |
+| **Structured output** | causa/severidad/confianza | intención/prioridad/sentimiento |
+| **Principio de oro** | LLM explica, política hace rollback | LLM redacta/propone; política o humano aprueba **antes de ESCRIBIR** en el CRM |
+| **Memoria** | Firestore (idempotencia + auditoría) | registro por ticket |
+| **Robustez** | reintentos, dead-letter, traffic gate | idéntico |
+| **Evals** | incidentes golden | tickets golden |
+| **Seguridad / IAM** | roles mínimos en la SA | token del CRM con **scopes mínimos** |
+
+**Regla transferible:** toda **escritura/acción** (rollback, escribir en el CRM, enviar un correo, pagar) va **detrás de un control** (política determinista o humano). El LLM nunca actúa directo. La "victoria segura" inicial es siempre **solo lectura**.
+
+### IAM / permisos (patrón, visto en 1c)
+
+- El agente actúa como una **service account**: una identidad de **máquina**, sin contraseña.
+- Un **rol** = paquete de permisos. Da el **mínimo** (`logging.viewer`, nunca `admin`).
+- **El IAM de proyecto lo concede un humano** (bootstrap, carpeta `infra/`), **nunca el pipeline de CD** → el CD no puede ampliarse privilegios (sin **escalada**). En otro dominio el equivalente son los **scopes OAuth / API tokens** acotados del servicio externo.
+
+### Tool calling vs function calling
+
+- **function calling** = el LLM pide ejecutar **TUS** funciones declaradas (lo nuestro).
+- **tool calling** = el paraguas: tus funciones **+** herramientas del proveedor (búsqueda web, ejecutar código, navegador…).
+- `function calling ⊂ tool calling`. En la práctica se usan como **sinónimos**.
+
+### El "proxy" que todavía falta (LLM gateway)
+
+Hoy llamamos a Gemini **directo**. En producción se suele poner un **LLM gateway / proxy** entre tu código y el/los modelo(s): **enruta** modelos (barato→caro), **cachea**, **reintenta/hace fallback**, **controla coste**, y centraliza **claves** y **observabilidad**. (Ej.: LiteLLM, Portkey.) → pilar **Conocimiento** / Step 12, "LLM gateway opcional".
+
+---
+
 ## 📖 Glosario rápido (tus dudas, en una línea)
 
 **LLM / base**
@@ -192,7 +242,10 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 **Agentes**
 - **Agente:** LLM + herramientas + un bucle para lograr un objetivo.
 - **Function calling / tool:** función acotada que el LLM puede invocar (con params).
+- **Function calling vs tool calling:** function calling = **tus** funciones; tool calling = el paraguas (tus funciones **+** herramientas del proveedor: web, código, navegador). `function ⊂ tool`; en la práctica, sinónimos.
+- **Structured output:** forzar al LLM a responder en **JSON con forma fija** (campos usables, guardables y evaluables).
 - **ReAct:** patrón razona-actúa-observa en bucle.
+- **AFC (automatic function calling):** el SDK ejecuta la función por ti; lo **desactivamos** para que la ejecute **nuestro** código (principio de oro).
 - **Human-in-the-loop:** el agente se detiene y un humano aprueba/decide.
 - **MCP:** protocolo estándar para conectar agentes con herramientas/datos.
 
@@ -220,7 +273,9 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 **Infra IA**
 - **Router de modelos:** elegir modelo barato y escalar a caro si hace falta.
-- **Gateway LLM:** capa delante del modelo (caché, fallback, control de coste).
+- **Gateway / proxy LLM:** capa delante del modelo (enruta, caché, fallback, control de coste, claves, observabilidad). "Proxy LLM" = esto.
+- **Service account:** identidad de **máquina** (sin contraseña) con la que un programa actúa en la nube.
+- **Rol IAM:** paquete de permisos que se concede a una identidad; da el **mínimo** necesario.
 
 ---
 
@@ -230,7 +285,9 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 - [ ] (ejemplo) ¿Cómo se "envuelve" un paso en un span en la práctica?
 - [x] **(resuelta 2026-12-08)** ¿Qué son los segundos del `retry_policy`? → NO es un timeout de la petición; es la **espera entre reintentos** (exponential backoff): empieza en `minimum_backoff` (10s) y crece ~x2 hasta toparse en `maximum_backoff` (600s). Suelo = "no atosigues"; techo = "no te rindas pero no te vuelvas loco". El nº de intentos lo corta `max_delivery_attempts` (dead-letter), no el backoff.
-- [ ] 
+- [x] **(resuelta 2026-12-08)** ¿tool calling vs function calling? → function calling = tus funciones; tool calling = el paraguas (+ herramientas del proveedor). `function ⊂ tool`; sinónimos en la práctica. Ver «Patrón reutilizable».
+- [x] **(resuelta 2026-12-08)** ¿sirve esto de base para CUALQUIER agente (p. ej. un CRM)? → **Sí**: es el chasis; cambia el dominio, no el esqueleto. Mapa SRE↔CRM en «Patrón reutilizable».
+- [x] **(resuelta 2026-12-08)** ¿qué es el "proxy" que falta? → el **LLM gateway/proxy** (enruta, cachea, fallback, coste, claves). Ver Infra IA / Step 12.
 - [ ] 
 
 ---
@@ -239,5 +296,8 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 - **Calidad:** ✅ ruff, mypy, pip-audit, pytest, checkov, terraform validate, branch protection, harness de evals offline.
 - **Robustez:** ✅ dead-letter + retry · ✅ smoke autenticado (`/health`) · ✅ gate de tráfico (progressive delivery), verificado en vivo.
-- **Observabilidad / Evaluación / Seguridad / Conocimiento:** ⬜ por recorrer con el método.
-- **Amplitud agéntica (gaps de mercado):** ⬜ function calling, structured outputs, LangGraph, MCP, multi-agente — ver «Alineación con el mercado».
+- **Amplitud agéntica (gaps de mercado):**
+  - ✅ **Structured output (1a)** — `diagnose()` devuelve JSON (causa/severidad/qué revisar/confianza), desplegado.
+  - ✅ **Function calling de solo lectura (1b + 1c)** — 2 tools del modelo: `list_revisions_health` (QUÉ) + `get_recent_logs` (POR QUÉ), bucle ReAct en 2 fases, desplegado. Patrón completo en «Patrón reutilizable».
+  - ⬜ LangGraph (framework) · ⬜ MCP · ⬜ multi-agente/A2A · ⬜ Knowledge Graph/Text-to-SQL — ver «Alineación con el mercado».
+- **Observabilidad (siguiente) / Evaluación / Seguridad / Conocimiento:** ⬜ por recorrer con el método.
