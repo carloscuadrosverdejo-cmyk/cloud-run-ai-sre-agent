@@ -87,7 +87,7 @@ resource "google_cloud_run_v2_service_iam_member" "agent_invoker" {
 }
 
 # El SA del CI (deployer) también puede invocar al agente, SOLO para el smoke
-# test autenticado post-deploy (un curl a /healthz). El agente es privado, así
+# test autenticado post-deploy (un curl a /health). El agente es privado, así
 # que sin este run.invoker el smoke recibiría 403. El email se construye desde
 # project_id, igual que en infra/app_grants.tf (identidad estable del bootstrap).
 resource "google_cloud_run_v2_service_iam_member" "agent_invoker_ci" {

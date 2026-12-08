@@ -106,31 +106,35 @@ jobs:
           id_token_audience: ${{ steps.url.outputs.url }}
           id_token_include_email: true
 
-      # Smoke de plano de DATOS: llamada AUTENTICADA real a /healthz. Que la
+      # Smoke de plano de DATOS: llamada AUTENTICADA real a /health. Que la
       # revision este READY dice "arranco"; esto comprueba que SIRVE una
       # peticion HTTP de verdad, a traves del control de acceso IAM. Exige 200.
       #
-      # REINTENTOS: el servicio es scale-to-zero y la nueva revision tarda unos
-      # segundos en quedar ENRUTABLE tras el deploy (estar READY != ser
-      # alcanzable al instante -> un primer curl puede dar 404/503 pasajero).
+      # OJO con el nombre: la ruta es /health, NO /healthz. Cloud Run intercepta
+      # /healthz en su frontend (sondas internas) y responde 404 antes de llegar
+      # al contenedor, asi que /healthz seria inalcanzable desde fuera.
+      #
+      # REINTENTOS: el servicio es scale-to-zero y la nueva revision puede tardar
+      # unos segundos en quedar ENRUTABLE tras el deploy (estar READY != ser
+      # alcanzable al instante -> un primer curl puede dar un 503 pasajero).
       # Igual que verify_healthy del agente, sondeamos varias veces antes de
       # dar el deploy por malo. El token (steps.idtoken) vale ~1h: lo reusamos.
-      - name: Smoke autenticado (/healthz = 200)
+      - name: Smoke autenticado (/health = 200)
         run: |
           URL="${{ steps.url.outputs.url }}"
           TOKEN="${{ steps.idtoken.outputs.id_token }}"
           code=000
           for i in $(seq 1 10); do
             code=$(curl -sS -o /tmp/body -w '%{http_code}' \
-              -H "Authorization: Bearer $TOKEN" "$URL/healthz" || echo 000)
-            echo "intento $i: GET $URL/healthz -> $code"
+              -H "Authorization: Bearer $TOKEN" "$URL/health" || echo 000)
+            echo "intento $i: GET $URL/health -> $code"
             [ "$code" = "200" ] && break
             sleep 3
           done
           if [ "$code" != "200" ]; then
-            echo "FALLO: /healthz no devolvio 200. Cuerpo de la ultima respuesta:"
+            echo "FALLO: /health no devolvio 200. Cuerpo de la ultima respuesta:"
             cat /tmp/body || true
             echo
             exit 1
           fi
-          echo "OK: el agente sirve /healthz autenticado (200)."
+          echo "OK: el agente sirve /health autenticado (200)."

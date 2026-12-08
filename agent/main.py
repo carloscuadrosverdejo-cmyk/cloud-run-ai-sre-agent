@@ -37,8 +37,11 @@ FIRESTORE_DB = os.environ.get("FIRESTORE_DB", "(default)")
 INCIDENTS = "incidents"  # nombre de la colección de incidentes.
 
 
-@app.get("/healthz")
-def healthz():
+# OJO: la ruta NO puede llamarse /healthz. Cloud Run intercepta /healthz en su
+# frontend (sondas internas) y responde 404 ANTES de llegar al contenedor, asi
+# que seria inalcanzable desde fuera (el smoke del CD la llama autenticada).
+@app.get("/health")
+def health():
     return "ok", 200
 
 
