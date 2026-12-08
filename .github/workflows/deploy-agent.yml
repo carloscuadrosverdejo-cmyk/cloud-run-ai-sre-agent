@@ -96,41 +96,44 @@ jobs:
           echo "revision creada=$created / ready=$ready"
           test -n "$ready" && test "$created" = "$ready"
 
-      # URL del TAG del candidato (p. ej. https://candidate---agent-xxx.a.run.app).
-      # Es la direccion privada por la que probamos la revision nueva mientras no
-      # tiene trafico de usuarios. La audiencia del token OIDC debe ser ESTA url
-      # (la que vamos a llamar), no la base.
-      - id: candidate_url
-        name: URL del candidato (tag)
+      # URLs del servicio: la BASE (canonica, estable) y la del TAG del candidato
+      # (https://candidate---agent-xxx.a.run.app), que enruta a la revision nueva
+      # mientras no tiene trafico. Exponemos ambas como outputs.
+      - id: urls
+        name: URLs (base y tag del candidato)
         run: |
+          BASE_URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.url)')
           TAG_URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format=json \
             | jq -r '.status.traffic[] | select(.tag=="candidate") | .url')
-          test -n "$TAG_URL"
+          test -n "$BASE_URL" && test -n "$TAG_URL"
+          echo "base_url=$BASE_URL" >> "$GITHUB_OUTPUT"
           echo "tag_url=$TAG_URL" >> "$GITHUB_OUTPUT"
-          echo "URL del candidato: $TAG_URL"
+          echo "base=$BASE_URL / tag=$TAG_URL"
 
-      # ID token para el CANDIDATO: audiencia = URL del tag, con claim 'email'
-      # (Cloud Run lo exige). El SA del CI es run.invoker sobre el agente (grant
-      # de PR #9), permiso que cubre todas sus URLs, tags incluidos.
-      - id: idtoken_candidate
-        name: Acunar ID token (OIDC) para el candidato
+      # ID token UNICO para invocar al agente. OJO con la audiencia: aunque
+      # llamemos a la URL del TAG, Cloud Run valida el token contra la URL BASE
+      # (canonica) del servicio -> audiencia = BASE_URL. Si se pone la del tag,
+      # Cloud Run responde 401 (token invalido, no 403). El SA del CI es
+      # run.invoker sobre el agente (PR #9). El mismo token sirve para tag y base.
+      - id: idtoken
+        name: Acunar ID token (OIDC) para el agente
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: ${{ vars.CI_SA_EMAIL }}
           token_format: "id_token"
-          id_token_audience: ${{ steps.candidate_url.outputs.tag_url }}
+          id_token_audience: ${{ steps.urls.outputs.base_url }}
           id_token_include_email: true
 
       # 2) Smoke de plano de DATOS contra el CANDIDATO (aun SIN trafico): curl
-      # autenticado a /health exigiendo 200. Si falla, el job se pone rojo ANTES
-      # de migrar -> la revision rota nunca sirve a nadie. Reintentos por el cold
-      # start (un primer curl puede dar 503 pasajero). Ruta /health, NO /healthz
-      # (Cloud Run reserva /healthz en su frontend -> 404 antes del contenedor).
+      # autenticado a la URL del TAG, exigiendo 200. Si falla, el job se pone
+      # rojo ANTES de migrar -> la revision rota nunca sirve a nadie. Reintentos
+      # por el cold start (503 pasajero). Ruta /health, NO /healthz (Cloud Run
+      # reserva /healthz en su frontend -> 404 antes del contenedor).
       - name: Smoke del candidato (/health = 200)
         run: |
-          URL="${{ steps.candidate_url.outputs.tag_url }}"
-          TOKEN="${{ steps.idtoken_candidate.outputs.id_token }}"
+          URL="${{ steps.urls.outputs.tag_url }}"
+          TOKEN="${{ steps.idtoken.outputs.id_token }}"
           code=000
           for i in $(seq 1 10); do
             code=$(curl -sS -o /tmp/body -w '%{http_code}' \
@@ -160,31 +163,13 @@ jobs:
             --quiet
           echo "Trafico migrado al candidato."
 
-      # URL BASE (estable) del servicio: la que usan los usuarios tras migrar.
-      - id: base_url
-        name: URL base del agente
-        run: |
-          URL=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT" --format='value(status.url)')
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
-
-      # ID token para la URL BASE (audiencia distinta a la del tag).
-      - id: idtoken_base
-        name: Acunar ID token (OIDC) para la URL base
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
-          service_account: ${{ vars.CI_SA_EMAIL }}
-          token_format: "id_token"
-          id_token_audience: ${{ steps.base_url.outputs.url }}
-          id_token_include_email: true
-
-      # 4) VERIFICACION post-migracion: confirmamos que la URL base (la de los
-      # usuarios) ya sirve la revision nueva sana. 'verify before trust' aplicado
-      # tambien al cutover: si la migracion no propago bien, job rojo.
+      # 4) VERIFICACION post-migracion: confirmamos que la URL BASE (la de los
+      # usuarios) ya sirve la revision nueva sana. Reutilizamos el MISMO token
+      # (audiencia = base). 'verify before trust' aplicado tambien al cutover.
       - name: Verificar trafico migrado (/health = 200 en URL base)
         run: |
-          URL="${{ steps.base_url.outputs.url }}"
-          TOKEN="${{ steps.idtoken_base.outputs.id_token }}"
+          URL="${{ steps.urls.outputs.base_url }}"
+          TOKEN="${{ steps.idtoken.outputs.id_token }}"
           code=000
           for i in $(seq 1 10); do
             code=$(curl -sS -o /tmp/body -w '%{http_code}' \
