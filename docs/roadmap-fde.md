@@ -172,6 +172,70 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 ---
 
+## 🗣️ Explicado en simple (las analogías que usamos)
+
+> La versión "sin jerga" de lo mismo, para releer y entender la intuición antes que el detalle técnico.
+
+### El agente es un médico de urgencias
+
+El agente es el **médico** del servicio. Cuando algo falla, le llega un "parte del incidente" y tiene que explicar qué pasó.
+
+- **Antes:** recibía solo una **ficha de papel** con 4 datos (qué servicio, qué error, cuánto se pasó del umbral) y tenía que opinar con **nada más**. Era un médico diagnosticando **por teléfono**, sin ver al paciente. Adivinaba mucho.
+- **Ahora:** le dimos **instrumentos para mirar** (de solo lectura): puede consultar *qué versiones existen y cuáles están sanas* y *leer los logs de error*. Observa y **luego** explica. Pero sigue sin poder **tocar** nada.
+
+### Cómo funciona "pedir una herramienta" (function calling)
+
+No es que el modelo ejecute cosas. Es un **ida y vuelta**:
+
+```
+Gemini: "quiero ver el estado de las revisiones"   ← PIDE (no ejecuta)
+   │
+   ▼
+Nuestro código: va a la nube y lo consulta          ← EJECUTAMOS nosotros
+   │
+   ▼
+Gemini: "ah, la revisión mala no está sana,
+         entonces la causa probable es…"            ← EXPLICA con el dato real
+```
+
+Ese bucle (pedir → ejecutamos → le devolvemos → sigue) es **ReAct**. Y la regla se mantiene: **el modelo pide mirar; quien decide ejecutar somos nosotros.**
+
+### Por qué "dos fases"
+
+Gemini no deja usar **herramientas** y pedir la respuesta en **JSON ordenado** en la misma llamada. Así que: **fase 1** el médico mira (con herramientas), **fase 2** entrega el informe en JSON (sin herramientas).
+
+### El IAM, como un edificio con tarjetas de acceso
+
+- La **service account** es la **tarjeta** del agente (una identidad de máquina, no una persona).
+- Un **rol** es el **juego de puertas** que abre esa tarjeta.
+- **Mínimo privilegio** = darle solo las puertas que necesita (leer logs: `logging.viewer`, no `admin`).
+- Los permisos de proyecto **los da un humano**, nunca el robot del despliegue → así **el robot no puede abrirse puertas a sí mismo** (sin escalada de privilegios).
+
+### Cómo cura, de principio a fin (sin humanos)
+
+```
+1. El servicio empieza a fallar (errores 5xx)
+2. Un vigilante (Monitoring) lo nota → avisa
+3. El aviso despierta al agente (estaba apagado)
+4. ¿Ya atendí esto antes? (memoria) → si sí, no hago nada
+5. DIAGNOSTICAR: el médico mira (revisiones/logs) y explica en JSON
+6. CURAR (código, sin el médico): busca la última versión sana,
+   manda el tráfico ahí (rollback), y comprueba que ya responde bien.
+   Si no hay versión sana o no cura → avisa a un humano
+7. GUARDAR lo ocurrido (memoria + auditoría)
+```
+
+### El corazón de todo: dos lecturas que nunca se cruzan
+
+El médico (paso 5) y el código que cura (paso 6) **miran los mismos datos**, pero:
+
+- el **médico** los usa para **contar la historia** (explicar),
+- el **código** los usa para **decidir y actuar** (curar), **por su cuenta**.
+
+El código haría el mismo rollback aunque el médico estuviera caído o dijera una tontería. **El LLM explica, la política actúa.** Por eso le damos herramientas de **solo lectura**: si alucina una explicación, no puede hacer daño.
+
+---
+
 ## 🧩 Patrón reutilizable: el agente con herramientas (construido en 1a–1c)
 
 > Esto **no** es específico de Cloud Run. Es el **chasis** de casi cualquier agente. El dominio (SRE, CRM, soporte, finanzas…) cambia el "cuerpo"; el esqueleto se mantiene. Úsalo como plantilla mental ante cualquier proyecto agéntico.
