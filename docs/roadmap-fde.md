@@ -172,6 +172,120 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 ---
 
+## 🗣️ Explicado en simple (las analogías que usamos)
+
+> La versión "sin jerga" de lo mismo, para releer y entender la intuición antes que el detalle técnico.
+
+### El agente es un médico de urgencias
+
+El agente es el **médico** del servicio. Cuando algo falla, le llega un "parte del incidente" y tiene que explicar qué pasó.
+
+- **Antes:** recibía solo una **ficha de papel** con 4 datos (qué servicio, qué error, cuánto se pasó del umbral) y tenía que opinar con **nada más**. Era un médico diagnosticando **por teléfono**, sin ver al paciente. Adivinaba mucho.
+- **Ahora:** le dimos **instrumentos para mirar** (de solo lectura): puede consultar *qué versiones existen y cuáles están sanas* y *leer los logs de error*. Observa y **luego** explica. Pero sigue sin poder **tocar** nada.
+
+### Cómo funciona "pedir una herramienta" (function calling)
+
+No es que el modelo ejecute cosas. Es un **ida y vuelta**:
+
+```
+Gemini: "quiero ver el estado de las revisiones"   ← PIDE (no ejecuta)
+   │
+   ▼
+Nuestro código: va a la nube y lo consulta          ← EJECUTAMOS nosotros
+   │
+   ▼
+Gemini: "ah, la revisión mala no está sana,
+         entonces la causa probable es…"            ← EXPLICA con el dato real
+```
+
+Ese bucle (pedir → ejecutamos → le devolvemos → sigue) es **ReAct**. Y la regla se mantiene: **el modelo pide mirar; quien decide ejecutar somos nosotros.**
+
+### Por qué "dos fases"
+
+Gemini no deja usar **herramientas** y pedir la respuesta en **JSON ordenado** en la misma llamada. Así que: **fase 1** el médico mira (con herramientas), **fase 2** entrega el informe en JSON (sin herramientas).
+
+### El IAM, como un edificio con tarjetas de acceso
+
+- La **service account** es la **tarjeta** del agente (una identidad de máquina, no una persona).
+- Un **rol** es el **juego de puertas** que abre esa tarjeta.
+- **Mínimo privilegio** = darle solo las puertas que necesita (leer logs: `logging.viewer`, no `admin`).
+- Los permisos de proyecto **los da un humano**, nunca el robot del despliegue → así **el robot no puede abrirse puertas a sí mismo** (sin escalada de privilegios).
+
+### Cómo cura, de principio a fin (sin humanos)
+
+```
+1. El servicio empieza a fallar (errores 5xx)
+2. Un vigilante (Monitoring) lo nota → avisa
+3. El aviso despierta al agente (estaba apagado)
+4. ¿Ya atendí esto antes? (memoria) → si sí, no hago nada
+5. DIAGNOSTICAR: el médico mira (revisiones/logs) y explica en JSON
+6. CURAR (código, sin el médico): busca la última versión sana,
+   manda el tráfico ahí (rollback), y comprueba que ya responde bien.
+   Si no hay versión sana o no cura → avisa a un humano
+7. GUARDAR lo ocurrido (memoria + auditoría)
+```
+
+### El corazón de todo: dos lecturas que nunca se cruzan
+
+El médico (paso 5) y el código que cura (paso 6) **miran los mismos datos**, pero:
+
+- el **médico** los usa para **contar la historia** (explicar),
+- el **código** los usa para **decidir y actuar** (curar), **por su cuenta**.
+
+El código haría el mismo rollback aunque el médico estuviera caído o dijera una tontería. **El LLM explica, la política actúa.** Por eso le damos herramientas de **solo lectura**: si alucina una explicación, no puede hacer daño.
+
+---
+
+## 🧩 Patrón reutilizable: el agente con herramientas (construido en 1a–1c)
+
+> Esto **no** es específico de Cloud Run. Es el **chasis** de casi cualquier agente. El dominio (SRE, CRM, soporte, finanzas…) cambia el "cuerpo"; el esqueleto se mantiene. Úsalo como plantilla mental ante cualquier proyecto agéntico.
+
+### El esqueleto de CUALQUIER agente
+
+```
+disparador → observar/razonar → decidir → actuar (CON CONTROL) → recordar
+             envuelto en:  robustez · evals · observabilidad · seguridad
+```
+
+### Las 3 piezas que añadimos (y qué resuelven en general)
+
+- **Structured output (1a):** el LLM responde en **JSON con campos fijos**, no texto libre. *Para qué, en general:* extraer datos **usables** (intención, prioridad, severidad, sentimiento), guardables, comparables y evaluables. Modo JSON = `response_mime_type="application/json"`. Los campos "de opinión" del LLM (severidad, confianza) son **informativos**: la lógica que actúa NO los lee.
+- **Function calling de solo lectura (1b + 1c):** declaras **herramientas** que el LLM puede **pedir**; **TU código** las ejecuta y le devuelve el resultado (bucle **ReAct**). De **solo lectura** para respetar el principio de oro. Dos tools hoy: `list_revisions_health` (el **QUÉ** falló) y `get_recent_logs` (el **POR QUÉ** falló).
+- **Dos fases (límite de la API):** no se combinan `tools` + JSON mode en una misma llamada → **fase 1 OBSERVAR** (con tools, y el *automatic function calling* del SDK **desactivado** para que ejecute tu código) + **fase 2 REPORTAR** (JSON, sin tools). Acotado por `MAX_TOOL_HOPS` para no hacer bucles infinitos.
+
+### Mapa a otro dominio (ejemplo: integración con un CRM)
+
+| Patrón | En el pilot (SRE) | En un agente de CRM |
+|---|---|---|
+| **Disparador** | alerta Monitoring → Pub/Sub | webhook del CRM (nuevo lead/ticket) |
+| **Observar** (tools solo lectura) | ver revisiones / logs | leer historial, pedidos, tickets |
+| **Structured output** | causa/severidad/confianza | intención/prioridad/sentimiento |
+| **Principio de oro** | LLM explica, política hace rollback | LLM redacta/propone; política o humano aprueba **antes de ESCRIBIR** en el CRM |
+| **Memoria** | Firestore (idempotencia + auditoría) | registro por ticket |
+| **Robustez** | reintentos, dead-letter, traffic gate | idéntico |
+| **Evals** | incidentes golden | tickets golden |
+| **Seguridad / IAM** | roles mínimos en la SA | token del CRM con **scopes mínimos** |
+
+**Regla transferible:** toda **escritura/acción** (rollback, escribir en el CRM, enviar un correo, pagar) va **detrás de un control** (política determinista o humano). El LLM nunca actúa directo. La "victoria segura" inicial es siempre **solo lectura**.
+
+### IAM / permisos (patrón, visto en 1c)
+
+- El agente actúa como una **service account**: una identidad de **máquina**, sin contraseña.
+- Un **rol** = paquete de permisos. Da el **mínimo** (`logging.viewer`, nunca `admin`).
+- **El IAM de proyecto lo concede un humano** (bootstrap, carpeta `infra/`), **nunca el pipeline de CD** → el CD no puede ampliarse privilegios (sin **escalada**). En otro dominio el equivalente son los **scopes OAuth / API tokens** acotados del servicio externo.
+
+### Tool calling vs function calling
+
+- **function calling** = el LLM pide ejecutar **TUS** funciones declaradas (lo nuestro).
+- **tool calling** = el paraguas: tus funciones **+** herramientas del proveedor (búsqueda web, ejecutar código, navegador…).
+- `function calling ⊂ tool calling`. En la práctica se usan como **sinónimos**.
+
+### El "proxy" que todavía falta (LLM gateway)
+
+Hoy llamamos a Gemini **directo**. En producción se suele poner un **LLM gateway / proxy** entre tu código y el/los modelo(s): **enruta** modelos (barato→caro), **cachea**, **reintenta/hace fallback**, **controla coste**, y centraliza **claves** y **observabilidad**. (Ej.: LiteLLM, Portkey.) → pilar **Conocimiento** / Step 12, "LLM gateway opcional".
+
+---
+
 ## 📖 Glosario rápido (tus dudas, en una línea)
 
 **LLM / base**
@@ -192,7 +306,10 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 **Agentes**
 - **Agente:** LLM + herramientas + un bucle para lograr un objetivo.
 - **Function calling / tool:** función acotada que el LLM puede invocar (con params).
+- **Function calling vs tool calling:** function calling = **tus** funciones; tool calling = el paraguas (tus funciones **+** herramientas del proveedor: web, código, navegador). `function ⊂ tool`; en la práctica, sinónimos.
+- **Structured output:** forzar al LLM a responder en **JSON con forma fija** (campos usables, guardables y evaluables).
 - **ReAct:** patrón razona-actúa-observa en bucle.
+- **AFC (automatic function calling):** el SDK ejecuta la función por ti; lo **desactivamos** para que la ejecute **nuestro** código (principio de oro).
 - **Human-in-the-loop:** el agente se detiene y un humano aprueba/decide.
 - **MCP:** protocolo estándar para conectar agentes con herramientas/datos.
 
@@ -220,7 +337,9 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 **Infra IA**
 - **Router de modelos:** elegir modelo barato y escalar a caro si hace falta.
-- **Gateway LLM:** capa delante del modelo (caché, fallback, control de coste).
+- **Gateway / proxy LLM:** capa delante del modelo (enruta, caché, fallback, control de coste, claves, observabilidad). "Proxy LLM" = esto.
+- **Service account:** identidad de **máquina** (sin contraseña) con la que un programa actúa en la nube.
+- **Rol IAM:** paquete de permisos que se concede a una identidad; da el **mínimo** necesario.
 
 ---
 
@@ -230,7 +349,9 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 - [ ] (ejemplo) ¿Cómo se "envuelve" un paso en un span en la práctica?
 - [x] **(resuelta 2026-12-08)** ¿Qué son los segundos del `retry_policy`? → NO es un timeout de la petición; es la **espera entre reintentos** (exponential backoff): empieza en `minimum_backoff` (10s) y crece ~x2 hasta toparse en `maximum_backoff` (600s). Suelo = "no atosigues"; techo = "no te rindas pero no te vuelvas loco". El nº de intentos lo corta `max_delivery_attempts` (dead-letter), no el backoff.
-- [ ] 
+- [x] **(resuelta 2026-12-08)** ¿tool calling vs function calling? → function calling = tus funciones; tool calling = el paraguas (+ herramientas del proveedor). `function ⊂ tool`; sinónimos en la práctica. Ver «Patrón reutilizable».
+- [x] **(resuelta 2026-12-08)** ¿sirve esto de base para CUALQUIER agente (p. ej. un CRM)? → **Sí**: es el chasis; cambia el dominio, no el esqueleto. Mapa SRE↔CRM en «Patrón reutilizable».
+- [x] **(resuelta 2026-12-08)** ¿qué es el "proxy" que falta? → el **LLM gateway/proxy** (enruta, cachea, fallback, coste, claves). Ver Infra IA / Step 12.
 - [ ] 
 
 ---
@@ -239,5 +360,8 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 - **Calidad:** ✅ ruff, mypy, pip-audit, pytest, checkov, terraform validate, branch protection, harness de evals offline.
 - **Robustez:** ✅ dead-letter + retry · ✅ smoke autenticado (`/health`) · ✅ gate de tráfico (progressive delivery), verificado en vivo.
-- **Observabilidad / Evaluación / Seguridad / Conocimiento:** ⬜ por recorrer con el método.
-- **Amplitud agéntica (gaps de mercado):** ⬜ function calling, structured outputs, LangGraph, MCP, multi-agente — ver «Alineación con el mercado».
+- **Amplitud agéntica (gaps de mercado):**
+  - ✅ **Structured output (1a)** — `diagnose()` devuelve JSON (causa/severidad/qué revisar/confianza), desplegado.
+  - ✅ **Function calling de solo lectura (1b + 1c)** — 2 tools del modelo: `list_revisions_health` (QUÉ) + `get_recent_logs` (POR QUÉ), bucle ReAct en 2 fases, desplegado. Patrón completo en «Patrón reutilizable».
+  - ⬜ LangGraph (framework) · ⬜ MCP · ⬜ multi-agente/A2A · ⬜ Knowledge Graph/Text-to-SQL — ver «Alineación con el mercado».
+- **Observabilidad (siguiente) / Evaluación / Seguridad / Conocimiento:** ⬜ por recorrer con el método.
