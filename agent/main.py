@@ -80,9 +80,10 @@ def _prompt_observacion(incident: dict) -> str:
     return (
         "Eres un SRE experto. Un servicio en Google Cloud Run está sirviendo errores.\n"
         f"Datos del incidente:\n{_contexto_incidente(incident)}\n\n"
-        "Tienes una herramienta de SOLO LECTURA, list_revisions_health, para "
-        "inspeccionar qué revisiones del servicio existen y si están sanas (Ready). "
-        "Úsala si te ayuda a explicar la causa. NO propongas ejecutar acciones: de "
+        "Tienes herramientas de SOLO LECTURA para fundamentar tu diagnóstico:\n"
+        "- list_revisions_health: qué revisiones existen y cuáles están sanas (QUÉ falló).\n"
+        "- get_recent_logs: últimas líneas de error de una revisión (POR QUÉ falló).\n"
+        "Úsalas si te ayudan a explicar la causa. NO propongas ejecutar acciones: de "
         "la remediación se encarga una política automática."
     )
 
@@ -134,7 +135,8 @@ def _diag_tool():
             name="list_revisions_health",
             description=(
                 "Lista las revisiones del servicio de Cloud Run indicado y si cada "
-                "una está Ready (sana). Solo lectura; no cambia nada."
+                "una está Ready (sana). Útil para saber QUÉ revisión está rota. "
+                "Solo lectura; no cambia nada."
             ),
             parameters=genai_types.Schema(
                 type=genai_types.Type.OBJECT,
@@ -146,13 +148,38 @@ def _diag_tool():
                 },
                 required=["service"],
             ),
-        )
+        ),
+        genai_types.FunctionDeclaration(
+            name="get_recent_logs",
+            description=(
+                "Devuelve las últimas líneas de ERROR de una revisión concreta en "
+                "Cloud Logging (última hora). Útil para saber POR QUÉ falló esa "
+                "revisión (p. ej. OOM, excepción, puerto). Solo lectura."
+            ),
+            parameters=genai_types.Schema(
+                type=genai_types.Type.OBJECT,
+                properties={
+                    "service": genai_types.Schema(
+                        type=genai_types.Type.STRING,
+                        description="nombre del servicio de Cloud Run",
+                    ),
+                    "revision": genai_types.Schema(
+                        type=genai_types.Type.STRING,
+                        description="nombre de la revisión cuyos logs leer",
+                    ),
+                },
+                required=["service", "revision"],
+            ),
+        ),
     ])
 
 
 # Mapa nombre->ejecutor. SOLO funciones de lectura: el modelo jamás remedia.
 _TOOL_HANDLERS = {
     "list_revisions_health": lambda args: list_revisions_health(args.get("service", "")),
+    "get_recent_logs": lambda args: get_recent_logs(
+        args.get("service", ""), args.get("revision", "")
+    ),
 }
 
 
@@ -249,6 +276,45 @@ def list_revisions_health(service: str) -> dict:
         return {"service": service, "revisions": revs}
     except Exception as e:  # noqa: BLE001
         return {"service": service, "error": str(e)}
+
+
+def get_recent_logs(service: str, revision: str, max_entries: int = 15) -> dict:
+    """Herramienta de SOLO LECTURA para el modelo (function calling): últimas
+    líneas de ERROR de una revisión en Cloud Logging. Responde al PORQUÉ (vs
+    list_revisions_health, que da el QUÉ). Requiere roles/logging.viewer en la SA
+    del agente (infra/app_grants.tf); si falta permiso o falla, degrada a un error
+    estructurado (el diagnóstico es best-effort y no debe romperse)."""
+    try:
+        import datetime
+
+        from google.cloud import logging as cloud_logging
+
+        # Acotamos a la última hora: logs recientes y menos coste de escaneo.
+        desde = (
+            datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=1)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        filtro = (
+            'resource.type="cloud_run_revision" '
+            f'resource.labels.service_name="{service}" '
+            f'resource.labels.revision_name="{revision}" '
+            "severity>=ERROR "
+            f'timestamp>="{desde}"'
+        )
+        client = cloud_logging.Client(project=PROJECT)
+        entries = []
+        for e in client.list_entries(filter_=filtro, order_by=cloud_logging.DESCENDING):
+            payload = e.payload
+            texto = payload if isinstance(payload, str) else json.dumps(payload, default=str)
+            entries.append({
+                "timestamp": e.timestamp.isoformat() if e.timestamp else None,
+                "severity": str(e.severity),
+                "mensaje": texto[:500],  # truncamos: no inflar el contexto del LLM.
+            })
+            if len(entries) >= max_entries:
+                break
+        return {"service": service, "revision": revision, "entries": entries}
+    except Exception as e:  # noqa: BLE001
+        return {"service": service, "revision": revision, "error": str(e)}
 
 
 def pick_last_healthy(revisions, bad_revision: str):
