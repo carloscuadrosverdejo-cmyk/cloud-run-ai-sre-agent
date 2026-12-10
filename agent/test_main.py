@@ -368,3 +368,60 @@ def test_log_event_incluye_traza_en_excepcion(monkeypatch):
     data = json.loads(buf.getvalue().strip())
     assert data["severity"] == "ERROR"
     assert "RuntimeError: boom" in data["exc_info"]
+
+
+# ── métricas del agente (observabilidad O2a): latencia + tokens/coste ─────────
+def test_sumar_usage_acumula_tokens():
+    # diagnose() hace varias llamadas a Gemini; sumamos los tokens de todas.
+    usage = {"tokens_prompt": 0, "tokens_output": 0, "tokens_total": 0}
+    r1 = types.SimpleNamespace(usage_metadata=types.SimpleNamespace(
+        prompt_token_count=100, candidates_token_count=20, total_token_count=120))
+    r2 = types.SimpleNamespace(usage_metadata=types.SimpleNamespace(
+        prompt_token_count=50, candidates_token_count=10, total_token_count=60))
+    main._sumar_usage(r1, usage)
+    main._sumar_usage(r2, usage)
+    assert usage == {"tokens_prompt": 150, "tokens_output": 30, "tokens_total": 180}
+
+
+def test_sumar_usage_ignora_si_no_hay_metadata():
+    # Un mock (o una respuesta sin usage) no debe romper la acumulación.
+    usage = {"tokens_prompt": 0, "tokens_output": 0, "tokens_total": 0}
+    main._sumar_usage(types.SimpleNamespace(), usage)
+    assert usage["tokens_total"] == 0
+
+
+def test_diagnose_emite_evento_de_coste(monkeypatch):
+    # diagnose() debe emitir 'diagnose_usage' con latencia y tokens (la base de
+    # la métrica de coste). Mock sin red: el modelo no pide herramienta (hops=0).
+    import google.genai as genai_mod
+
+    class _Resp:
+        def __init__(self, text=None, function_calls=None, tokens=0):
+            self.text = text
+            self.function_calls = function_calls or []
+            self.candidates = [types.SimpleNamespace(content=types.SimpleNamespace())]
+            self.usage_metadata = types.SimpleNamespace(
+                prompt_token_count=tokens, candidates_token_count=0, total_token_count=tokens)
+
+    class _FakeModels:
+        def generate_content(self, model, contents, config=None):
+            if getattr(config, "response_mime_type", None) == "application/json":
+                return _Resp(text='{"causa_probable": "x", "severidad": "alta", '
+                                  '"que_revisar": [], "confianza": 0.5}', tokens=40)
+            return _Resp(function_calls=[], tokens=60)  # fase 1 sin pedir tool.
+
+    class _FakeClient:
+        def __init__(self, **kwargs):
+            self.models = _FakeModels()
+
+    monkeypatch.setattr(genai_mod, "Client", _FakeClient)
+    buf = _capturar_logs(monkeypatch)
+
+    main.diagnose({"incident_id": "0.xyz"})
+
+    eventos = [json.loads(ln) for ln in buf.getvalue().splitlines() if ln.strip()]
+    uso = next(e for e in eventos if e["event"] == "diagnose_usage")
+    assert uso["incident_id"] == "0.xyz"
+    assert uso["tokens_total"] == 100  # 60 (observar) + 40 (reporte)
+    assert uso["hops"] == 0            # no pidió herramienta
+    assert "latency_ms" in uso

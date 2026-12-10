@@ -233,6 +233,19 @@ def _ejecutar_tool(call) -> dict:
         return {"error": str(e)}
 
 
+def _sumar_usage(resp, usage: dict) -> None:
+    """Acumula los tokens que reporta Gemini en cada llamada (usage_metadata).
+    Son la MATERIA PRIMA del coste (coste ≈ tokens × precio). diagnose() hace
+    varias llamadas (bucle ReAct + reporte final), así que las sumamos todas. Si
+    una respuesta no trae usage (p. ej. un mock de test), la ignoramos sin romper."""
+    um = getattr(resp, "usage_metadata", None)
+    if um is None:
+        return
+    usage["tokens_prompt"] += getattr(um, "prompt_token_count", 0) or 0
+    usage["tokens_output"] += getattr(um, "candidates_token_count", 0) or 0
+    usage["tokens_total"] += getattr(um, "total_token_count", 0) or 0
+
+
 def diagnose(incident: dict) -> dict:
     # Import perezoso: si la librería/credenciales fallan, no tumba el arranque.
     from google import genai
@@ -242,6 +255,13 @@ def diagnose(incident: dict) -> dict:
     contents = [genai_types.Content(
         role="user", parts=[genai_types.Part(text=_prompt_observacion(incident))]
     )]
+
+    # OBSERVABILIDAD (O2): medimos lo que CUESTA este diagnóstico — latencia y
+    # tokens (materia prima del coste) — y cuántos saltos de herramienta hizo. Se
+    # emite al final en un evento 'diagnose_usage' del que saldrán las métricas.
+    t0 = time.perf_counter()
+    usage = {"tokens_prompt": 0, "tokens_output": 0, "tokens_total": 0}
+    hops = 0
 
     # FASE 1 — OBSERVAR (bucle ReAct). El modelo puede PEDIR la herramienta de solo
     # lectura; nuestro código la ejecuta y le devuelve el resultado. Acotado por
@@ -256,9 +276,11 @@ def diagnose(incident: dict) -> dict:
         resp = client.models.generate_content(
             model=GEMINI_MODEL, contents=contents, config=tool_cfg
         )
+        _sumar_usage(resp, usage)
         calls = resp.function_calls or []
         if not calls:
             break
+        hops += 1
         cand = resp.candidates[0] if resp.candidates else None
         if cand is not None and cand.content is not None:
             contents.append(cand.content)  # turno del modelo (function_call).
@@ -279,6 +301,12 @@ def diagnose(incident: dict) -> dict:
         contents=contents,
         config=genai_types.GenerateContentConfig(response_mime_type="application/json"),
     )
+    _sumar_usage(final, usage)
+
+    log_event("diagnose_usage", incident_id=incident.get("incident_id", ""),
+              hops=hops, latency_ms=round((time.perf_counter() - t0) * 1000),
+              tokens_prompt=usage["tokens_prompt"], tokens_output=usage["tokens_output"],
+              tokens_total=usage["tokens_total"])
     return _parse_diagnosis(final.text)
 
 
@@ -519,6 +547,10 @@ def handle_push():
         log_event("incident_skipped_duplicate", incident_id=incident_id)
         return "", 204
 
+    # OBSERVABILIDAD (O2): cronometramos el ciclo completo de cura (diagnóstico +
+    # decisión + remediación + verificación) para medir cuánto tarda el agente.
+    t_ciclo = time.perf_counter()
+
     # 1) DIAGNÓSTICO (best-effort): el LLM explica. NUNCA bloquea la cura.
     diagnosis = None
     try:
@@ -530,7 +562,8 @@ def handle_push():
     # 2) DECIDE + 3) REMEDIA + 4) VERIFICA (deterministas; no dependen del LLM).
     try:
         outcome = decide_and_remediate(service, revision)
-        log_event("incident_outcome", incident_id=incident_id, **outcome)
+        log_event("incident_outcome", incident_id=incident_id,
+                  latency_ms=round((time.perf_counter() - t_ciclo) * 1000), **outcome)
     except Exception as e:  # noqa: BLE001
         log_event("remediation_failed", severity="ERROR", incident_id=incident_id,
                   service=service, error=str(e), exc_info=True)
