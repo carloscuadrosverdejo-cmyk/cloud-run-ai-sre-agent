@@ -51,15 +51,37 @@ log.handlers = [_handler]
 log.propagate = False  # que el root logger no lo duplique en texto plano.
 
 
+def _trace_fields() -> dict:
+    """Correlación log<->traza (O3b). Si hay un span activo (estamos dentro de una
+    traza), devuelve los campos ESPECIALES que Cloud Logging usa para enlazar este
+    log con su traza/span en Cloud Trace: desde un span saltas a SUS logs y
+    viceversa. Vacío si no hay traza (logs de arranque) o si OTel no está. Best-
+    effort: el logging nunca debe romperse por esto."""
+    try:
+        from opentelemetry import trace
+
+        ctx = trace.get_current_span().get_span_context()
+        if not ctx.is_valid:  # sin span activo: trace_id = 0.
+            return {}
+        return {
+            "logging.googleapis.com/trace": f"projects/{PROJECT}/traces/{ctx.trace_id:032x}",
+            "logging.googleapis.com/spanId": f"{ctx.span_id:016x}",
+        }
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def log_event(event: str, severity: str = "INFO", exc_info: bool = False, **fields) -> None:
     """Emite un evento estructurado (una línea JSON) a stdout.
 
     'event' es la etiqueta máquina del suceso (incident_received, remediated...)
     y 'fields' sus datos propios (incident_id, service, status...). Todo acaba en
-    campos consultables en Cloud Logging. Solo cambia CÓMO logueamos: la lógica
-    del agente (qué decide y actúa) no se toca."""
+    campos consultables en Cloud Logging. Si el log ocurre dentro de una traza,
+    se añade el trace_id para enlazarlo con Cloud Trace (O3b). Solo cambia CÓMO
+    logueamos: la lógica del agente (qué decide y actúa) no se toca."""
     level = getattr(logging, severity, logging.INFO)
-    log.log(level, event, extra={"json_fields": {"event": event, **fields}}, exc_info=exc_info)
+    campos = {"event": event, **fields, **_trace_fields()}
+    log.log(level, event, extra={"json_fields": campos}, exc_info=exc_info)
 
 
 # ── Trazas (OpenTelemetry -> Cloud Trace) (observabilidad O3) ──────────────

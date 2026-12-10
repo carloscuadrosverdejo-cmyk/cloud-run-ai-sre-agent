@@ -460,3 +460,39 @@ def test_span_crea_spans_anidados_cuando_hay_provider(monkeypatch):
     padre = next(s for s in spans if s.name == "incident")
     assert hijo.parent is not None
     assert hijo.parent.span_id == padre.context.span_id  # 'diagnose' cuelga de 'incident'
+
+
+# ── correlación log <-> traza (observabilidad O3b) ────────────────────────────
+def test_log_event_correlaciona_con_traza_si_hay_span(monkeypatch):
+    # Dentro de un span, el log lleva el trace_id -> Cloud Logging lo enlaza con
+    # Cloud Trace (saltar de un span a SUS logs). El trace_id del log == el del span.
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(main, "_provider", provider)
+    monkeypatch.setattr(main, "PROJECT", "proj-x")
+    buf = _capturar_logs(monkeypatch)
+
+    with main._span("incident"):
+        main.log_event("incident_received", incident_id="0.abc")
+
+    ev = next(json.loads(ln) for ln in buf.getvalue().splitlines()
+              if ln.strip() and json.loads(ln)["event"] == "incident_received")
+    traza = ev["logging.googleapis.com/trace"]
+    assert traza.startswith("projects/proj-x/traces/")
+    assert "logging.googleapis.com/spanId" in ev
+    sp = next(s for s in exporter.get_finished_spans() if s.name == "incident")
+    assert traza.endswith(format(sp.context.trace_id, "032x"))  # mismo trace_id.
+
+
+def test_log_event_sin_traza_no_anade_campo(monkeypatch):
+    # Fuera de una traza (p. ej. logs de arranque), no se añade el campo de enlace.
+    monkeypatch.setattr(main, "_provider", False)
+    buf = _capturar_logs(monkeypatch)
+    main.log_event("incident_received", incident_id="0.abc")
+    ev = json.loads(buf.getvalue().strip())
+    assert "logging.googleapis.com/trace" not in ev
