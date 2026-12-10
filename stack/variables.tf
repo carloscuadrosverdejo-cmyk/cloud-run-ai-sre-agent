@@ -26,3 +26,9 @@ variable "gemini_model" {
   description = "Modelo Gemini (Vertex, ubicación global) para el diagnóstico del agente."
   default     = "gemini-3.7-flash"
 }
+
+variable "alert_email" {
+  type        = string
+  description = "Email del humano al que avisar cuando un incidente cae en la DLQ (O4). Vacío = sin canal de email (la alerta igual abre incidentes en la consola de Monitoring)."
+  default     = ""
+}
