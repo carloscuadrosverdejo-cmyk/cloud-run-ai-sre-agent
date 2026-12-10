@@ -15,6 +15,8 @@ locals {
   #   iam.serviceAccountUser  -> actAs al desplegar Cloud Run que corre COMO esas SAs
   #   pubsub.admin            -> topics, subscripciones + su IAM
   #   monitoring.editor       -> canal de notificación + alert policy
+  #   logging.configWriter    -> crear/gestionar log-based metrics del stack (O2b).
+  #                              Mínimo para log metrics; NO logging.admin.
   #   datastore.owner         -> crear/gestionar la base Firestore
   #   artifactregistry.admin  -> repo de imágenes + su IAM
   #   browser                 -> data.google_project (resourcemanager.projects.get)
@@ -24,6 +26,7 @@ locals {
     "roles/iam.serviceAccountUser",
     "roles/pubsub.admin",
     "roles/monitoring.editor",
+    "roles/logging.configWriter",
     "roles/datastore.owner",
     "roles/artifactregistry.admin",
     "roles/browser",
