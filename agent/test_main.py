@@ -425,3 +425,38 @@ def test_diagnose_emite_evento_de_coste(monkeypatch):
     assert uso["tokens_total"] == 100  # 60 (observar) + 40 (reporte)
     assert uso["hops"] == 0            # no pidió herramienta
     assert "latency_ms" in uso
+
+
+# ── trazas OpenTelemetry (observabilidad O3): spans ───────────────────────────
+def test_span_noop_si_tracing_no_disponible(monkeypatch):
+    # Si el tracing falló/no hay, _span es un no-op transparente: el bloque corre.
+    monkeypatch.setattr(main, "_provider", False)
+    corrio = []
+    with main._span("diagnose", incident_id="x"):
+        corrio.append(True)
+    assert corrio == [True]
+
+
+def test_span_crea_spans_anidados_cuando_hay_provider(monkeypatch):
+    # Con un provider (exporter en memoria), _span crea spans y el hijo cuelga del
+    # padre: así se forma la cascada que se ve en Cloud Trace.
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(main, "_provider", provider)
+
+    with main._span("incident", incident_id="0.abc"):
+        with main._span("diagnose"):
+            pass
+
+    spans = exporter.get_finished_spans()
+    nombres = [s.name for s in spans]
+    assert "incident" in nombres and "diagnose" in nombres
+    hijo = next(s for s in spans if s.name == "diagnose")
+    padre = next(s for s in spans if s.name == "incident")
+    assert hijo.parent is not None
+    assert hijo.parent.span_id == padre.context.span_id  # 'diagnose' cuelga de 'incident'

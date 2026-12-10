@@ -8,6 +8,7 @@ de tráfico a la última revisión sana.
 PRINCIPIO DE ORO: el LLM EXPLICA, la política ESTÁTICA actúa.
 """
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
 from flask import Flask, request
 from google.cloud import run_v2
@@ -58,6 +60,54 @@ def log_event(event: str, severity: str = "INFO", exc_info: bool = False, **fiel
     del agente (qué decide y actúa) no se toca."""
     level = getattr(logging, severity, logging.INFO)
     log.log(level, event, extra={"json_fields": {"event": event, **fields}}, exc_info=exc_info)
+
+
+# ── Trazas (OpenTelemetry -> Cloud Trace) (observabilidad O3) ──────────────
+# Una TRAZA es el viaje de UN incidente por el agente; cada paso es un SPAN con
+# su duración. Las métricas (O2) dan el agregado ("p95 de latencia"); la traza
+# da el desglose de ESTE caso ("diagnose 8s + rollback 2s + verify 6s") como una
+# cascada en Cloud Trace. Best-effort: si OTel o el exporter fallan, el agente
+# sigue curando igual (el tracing NUNCA bloquea la cura).
+#
+# Usamos NUESTRO propio TracerProvider (no el global de OTel) para inicializarlo
+# perezosamente, degradar sin romper y que los tests puedan sustituirlo.
+# Exportación SÍNCRONA (SimpleSpanProcessor): el agente es efímero (scale-to-zero),
+# así cada span se envía al terminar sin depender de un flush antes de congelarse.
+_provider: Any = None  # None = sin intentar; TracerProvider = activo; False = falló.
+
+
+def _init_tracing() -> None:
+    global _provider
+    if _provider is not None:
+        return
+    try:
+        from opentelemetry.exporter.cloud_trace import CloudTraceSpanExporter
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+        p = TracerProvider(resource=Resource.create({"service.name": "aisre-agent"}))
+        p.add_span_processor(SimpleSpanProcessor(CloudTraceSpanExporter(project_id=PROJECT)))
+        _provider = p
+    except Exception as e:  # noqa: BLE001
+        log_event("tracing_unavailable", severity="WARNING", error=str(e))
+        _provider = False  # no reintentar en cada incidente.
+
+
+@contextlib.contextmanager
+def _span(name: str, **attrs):
+    """Abre un span (un paso de la traza) alrededor del bloque. Si el tracing no
+    está disponible, es un no-op transparente: el bloque se ejecuta igual."""
+    _init_tracing()
+    if not _provider:
+        yield
+        return
+    tracer = _provider.get_tracer("aisre-agent")
+    with tracer.start_as_current_span(name) as sp:
+        for k, v in attrs.items():
+            if v is not None:
+                sp.set_attribute(k, str(v))
+        yield
 
 app = Flask(__name__)
 
@@ -454,11 +504,14 @@ def decide_and_remediate(service: str, bad_revision: str) -> dict:
     healthy_name = _short(healthy.name)
     log_event("policy_rollback_decided", service=service, bad_revision=bad_revision,
               healthy_revision=healthy_name)
-    url = rollback_traffic(service, healthy_name)
+    with _span("rollback", healthy_revision=healthy_name):
+        url = rollback_traffic(service, healthy_name)
     log_event("rollback_applied", service=service, healthy_revision=healthy_name)
 
     # VERIFICAR el efecto real del rollback antes de cantar victoria.
-    if verify_healthy(url):
+    with _span("verify"):
+        sano = verify_healthy(url)
+    if sano:
         log_event("verified_healthy", service=service, healthy_revision=healthy_name)
         return {"status": "remediated", "healthy_revision": healthy_name, "verified": True}
 
@@ -551,27 +604,32 @@ def handle_push():
     # decisión + remediación + verificación) para medir cuánto tarda el agente.
     t_ciclo = time.perf_counter()
 
-    # 1) DIAGNÓSTICO (best-effort): el LLM explica. NUNCA bloquea la cura.
-    diagnosis = None
-    try:
-        diagnosis = diagnose(incident)
-        log_event("diagnosed", incident_id=incident_id, diagnosis=diagnosis)
-    except Exception as e:  # noqa: BLE001
-        log_event("diagnose_failed", severity="WARNING", incident_id=incident_id, error=str(e))
+    # OBSERVABILIDAD (O3): abrimos la traza del incidente. Cada paso de abajo es un
+    # span hijo; en Cloud Trace se ve la cascada (dónde se fue el tiempo de ESTE caso).
+    with _span("incident", incident_id=incident_id, service=service, revision=revision):
+        # 1) DIAGNÓSTICO (best-effort): el LLM explica. NUNCA bloquea la cura.
+        diagnosis = None
+        try:
+            with _span("diagnose"):
+                diagnosis = diagnose(incident)
+            log_event("diagnosed", incident_id=incident_id, diagnosis=diagnosis)
+        except Exception as e:  # noqa: BLE001
+            log_event("diagnose_failed", severity="WARNING", incident_id=incident_id, error=str(e))
 
-    # 2) DECIDE + 3) REMEDIA + 4) VERIFICA (deterministas; no dependen del LLM).
-    try:
-        outcome = decide_and_remediate(service, revision)
-        log_event("incident_outcome", incident_id=incident_id,
-                  latency_ms=round((time.perf_counter() - t_ciclo) * 1000), **outcome)
-    except Exception as e:  # noqa: BLE001
-        log_event("remediation_failed", severity="ERROR", incident_id=incident_id,
-                  service=service, error=str(e), exc_info=True)
-        # Sin registrar -> Pub/Sub reintenta (el rollback es idempotente).
-        return "", 500
+        # 2) DECIDE + 3) REMEDIA + 4) VERIFICA (deterministas; no dependen del LLM).
+        try:
+            with _span("remediate"):
+                outcome = decide_and_remediate(service, revision)
+            log_event("incident_outcome", incident_id=incident_id,
+                      latency_ms=round((time.perf_counter() - t_ciclo) * 1000), **outcome)
+        except Exception as e:  # noqa: BLE001
+            log_event("remediation_failed", severity="ERROR", incident_id=incident_id,
+                      service=service, error=str(e), exc_info=True)
+            # Sin registrar -> Pub/Sub reintenta (el rollback es idempotente).
+            return "", 500
 
-    # 5) RECORDAR (best-effort): memoria persistente -> idempotencia + auditoría.
-    record_incident(incident_id, service, revision, diagnosis, outcome)
+        # 5) RECORDAR (best-effort): memoria persistente -> idempotencia + auditoría.
+        record_incident(incident_id, service, revision, diagnosis, outcome)
 
     return "", 204
 
