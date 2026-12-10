@@ -21,11 +21,14 @@ locals {
   #   logging.viewer  -> LEER logs de una revisión (herramienta get_recent_logs del
   #                      diagnóstico). SOLO LECTURA: ni escribe ni configura logs.
   #                      Mínimo privilegio: logging.viewer, NO logging.admin.
+  #   cloudtrace.agent-> EXPORTAR spans/trazas a Cloud Trace (O3). Solo escribe
+  #                      trazas (cloudtrace.traces.patch); no las lee ni configura.
   agent_project_roles = [
     "roles/run.admin",
     "roles/aiplatform.user",
     "roles/datastore.user",
     "roles/logging.viewer",
+    "roles/cloudtrace.agent",
   ]
 }
 
