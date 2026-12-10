@@ -11,6 +11,7 @@ import base64
 import json
 import logging
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -18,8 +19,45 @@ import urllib.request
 from flask import Flask, request
 from google.cloud import run_v2
 
-logging.basicConfig(level=logging.INFO)
+
+# ── Logging estructurado (observabilidad) ─────────────────────────────────
+# Cloud Run captura stdout; si escribimos UNA LÍNEA JSON por evento, Cloud
+# Logging la INDEXA como campos consultables. Pasamos de "busca en texto" a
+# "dame todos los incidentes con status=escalated del servicio X". Es la
+# FUNDACIÓN del pilar Observabilidad: las métricas (O2) y el dashboard (O5)
+# se construyen sobre estos campos. Cloud Logging reconoce 'severity' y
+# 'message'; el resto de claves caen en jsonPayload y quedan filtrables.
+class _JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        entry = {
+            "severity": record.levelname,  # INFO/WARNING/ERROR: válidos en Cloud Logging.
+            "message": record.getMessage(),
+        }
+        campos = getattr(record, "json_fields", None)
+        if campos:
+            entry.update(campos)
+        if record.exc_info:
+            entry["exc_info"] = self.formatException(record.exc_info)
+        return json.dumps(entry, default=str)  # default=str: nunca peta por un tipo raro.
+
+
+_handler = logging.StreamHandler(sys.stdout)
+_handler.setFormatter(_JsonFormatter())
 log = logging.getLogger("aisre-agent")
+log.setLevel(logging.INFO)
+log.handlers = [_handler]
+log.propagate = False  # que el root logger no lo duplique en texto plano.
+
+
+def log_event(event: str, severity: str = "INFO", exc_info: bool = False, **fields) -> None:
+    """Emite un evento estructurado (una línea JSON) a stdout.
+
+    'event' es la etiqueta máquina del suceso (incident_received, remediated...)
+    y 'fields' sus datos propios (incident_id, service, status...). Todo acaba en
+    campos consultables en Cloud Logging. Solo cambia CÓMO logueamos: la lógica
+    del agente (qué decide y actúa) no se toca."""
+    level = getattr(logging, severity, logging.INFO)
+    log.log(level, event, extra={"json_fields": {"event": event, **fields}}, exc_info=exc_info)
 
 app = Flask(__name__)
 
@@ -371,7 +409,7 @@ def verify_healthy(url: str, rounds: int = 3, batch: int = 2, delay: int = 2) ->
         time.sleep(delay)
         codes = [_probe(url) for _ in range(batch)]
         sano = all(0 < c < 500 for c in codes)
-        log.info("VERIFY ronda %d: codigos=%s -> %s", i, codes, "SANO" if sano else "aun no")
+        log_event("verify_round", round=i, codes=codes, healthy=sano)
         if sano:
             return True
     return False
@@ -382,21 +420,22 @@ def decide_and_remediate(service: str, bad_revision: str) -> dict:
     revisions = list_revisions(service)
     healthy = pick_last_healthy(revisions, bad_revision)
     if healthy is None:
-        log.warning("POLICY: sin revisión sana para %s -> ESCALAR a humano", service)
+        log_event("policy_no_healthy_revision", severity="WARNING", service=service)
         return {"status": "escalated", "reason": "no_healthy_revision"}
 
     healthy_name = _short(healthy.name)
-    log.info("POLICY: rollback de %s -> %s (revisión sana)", bad_revision, healthy_name)
+    log_event("policy_rollback_decided", service=service, bad_revision=bad_revision,
+              healthy_revision=healthy_name)
     url = rollback_traffic(service, healthy_name)
-    log.info("REMEDIADO (pendiente de verificar): 100%% del tráfico de %s a %s", service, healthy_name)
+    log_event("rollback_applied", service=service, healthy_revision=healthy_name)
 
     # VERIFICAR el efecto real del rollback antes de cantar victoria.
     if verify_healthy(url):
-        log.info("VERIFICADO: %s responde sano tras el rollback a %s", service, healthy_name)
+        log_event("verified_healthy", service=service, healthy_revision=healthy_name)
         return {"status": "remediated", "healthy_revision": healthy_name, "verified": True}
 
     # El rollback no bastó: algo más grave. No insistimos a ciegas -> humano.
-    log.warning("VERIFICACIÓN FALLIDA: %s sigue en 5xx tras rollback -> ESCALAR", service)
+    log_event("verify_failed", severity="WARNING", service=service, healthy_revision=healthy_name)
     return {"status": "escalated", "healthy_revision": healthy_name, "verified": False,
             "reason": "verify_failed"}
 
@@ -424,7 +463,7 @@ def already_handled(incident_id: str) -> bool:
         doc = _firestore().collection(INCIDENTS).document(incident_id).get()
         return doc.exists and doc.to_dict().get("status") in ("remediated", "escalated")
     except Exception as e:  # noqa: BLE001
-        log.warning("Firestore no disponible (dedup fail-open): %s", e)
+        log_event("firestore_dedup_unavailable", severity="WARNING", error=str(e))
         return False
 
 
@@ -442,10 +481,10 @@ def record_incident(incident_id: str, service: str, bad_revision: str,
         }
         doc.update(outcome)  # status, healthy_revision, verified, reason...
         _firestore().collection(INCIDENTS).document(incident_id).set(doc)
-        log.info("REGISTRADO incidente %s en Firestore (status=%s)",
-                 incident_id, outcome.get("status"))
+        log_event("incident_recorded", incident_id=incident_id, status=outcome.get("status"))
     except Exception as e:  # noqa: BLE001
-        log.warning("no pude registrar en Firestore (seguimos igual): %s", e)
+        log_event("firestore_record_failed", severity="WARNING",
+                  incident_id=incident_id, error=str(e))
 
 
 # ── Endpoint que invoca Pub/Sub (push) ───────────────────────────────────
@@ -453,14 +492,14 @@ def record_incident(incident_id: str, service: str, bad_revision: str,
 def handle_push():
     envelope = request.get_json(silent=True)
     if not envelope or "message" not in envelope:
-        log.warning("push sin 'message'")
+        log_event("push_without_message", severity="WARNING")
         return "", 204
 
     data_b64 = envelope["message"].get("data", "")
     try:
         payload = json.loads(base64.b64decode(data_b64))
     except Exception as e:  # noqa: BLE001
-        log.error("no pude decodificar: %s", e)
+        log_event("decode_failed", severity="ERROR", error=str(e))
         return "", 204
 
     incident = payload.get("incident", {})
@@ -470,30 +509,31 @@ def handle_push():
     service = labels.get("service_name", "")
     revision = labels.get("revision_name", "")
 
-    log.info("INCIDENTE id=%s state=%s service=%s revision=%s",
-             incident_id, state, service, revision)
+    log_event("incident_received", incident_id=incident_id, state=state,
+              service=service, revision=revision)
 
     if state != "open":
-        log.info("estado '%s' != open -> no actúo", state)
+        log_event("incident_skipped_not_open", incident_id=incident_id, state=state)
         return "", 204
     if already_handled(incident_id):
-        log.info("incidente %s ya procesado (Firestore) -> idempotencia", incident_id)
+        log_event("incident_skipped_duplicate", incident_id=incident_id)
         return "", 204
 
     # 1) DIAGNÓSTICO (best-effort): el LLM explica. NUNCA bloquea la cura.
     diagnosis = None
     try:
         diagnosis = diagnose(incident)
-        log.info("DIAGNOSTICO (Gemini): %s", diagnosis)
+        log_event("diagnosed", incident_id=incident_id, diagnosis=diagnosis)
     except Exception as e:  # noqa: BLE001
-        log.warning("diagnóstico no disponible (seguimos igual): %s", e)
+        log_event("diagnose_failed", severity="WARNING", incident_id=incident_id, error=str(e))
 
     # 2) DECIDE + 3) REMEDIA + 4) VERIFICA (deterministas; no dependen del LLM).
     try:
         outcome = decide_and_remediate(service, revision)
-        log.info("DESENLACE incidente %s: %s", incident_id, outcome)
+        log_event("incident_outcome", incident_id=incident_id, **outcome)
     except Exception as e:  # noqa: BLE001
-        log.exception("fallo remediando %s: %s", service, e)
+        log_event("remediation_failed", severity="ERROR", incident_id=incident_id,
+                  service=service, error=str(e), exc_info=True)
         # Sin registrar -> Pub/Sub reintenta (el rollback es idempotente).
         return "", 500
 

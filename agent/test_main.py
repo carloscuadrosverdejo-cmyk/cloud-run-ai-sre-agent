@@ -9,6 +9,9 @@ Cubren las dos piezas mas propensas a bugs y que NO dependen del LLM:
 El LLM (diagnose) NO se testea aqui: explica, no decide. Lo critico es la
 politica, y es justo lo que fijamos con estos tests.
 """
+import io
+import json
+import logging
 import types
 
 from google.cloud import run_v2
@@ -309,3 +312,59 @@ def test_parse_diagnosis_degrada_si_no_es_json():
     assert out["severidad"] == "desconocida"
     assert out["que_revisar"] == []
     assert out["confianza"] is None
+
+
+# ── logging estructurado (observabilidad O1) ──────────────────────────────────
+def _capturar_logs(monkeypatch):
+    """Redirige el logger del agente a un buffer en memoria con NUESTRO formatter.
+    (No usamos capsys: el handler fija sys.stdout al importar, antes de que pytest
+    lo intercepte, así que capturaríamos vacío.)"""
+    buf = io.StringIO()
+    h = logging.StreamHandler(buf)
+    h.setFormatter(main._JsonFormatter())
+    monkeypatch.setattr(main.log, "handlers", [h])
+    return buf
+
+
+def test_log_event_emite_una_linea_json(monkeypatch):
+    buf = _capturar_logs(monkeypatch)
+    main.log_event("incident_received", incident_id="abc", service="target", state="open")
+    data = json.loads(buf.getvalue().strip())  # una sola línea, JSON válido.
+    assert data["event"] == "incident_received"
+    assert data["severity"] == "INFO"  # Cloud Logging lo usa como nivel del log.
+    assert data["message"] == "incident_received"
+    assert data["incident_id"] == "abc"
+    assert data["service"] == "target"
+    assert data["state"] == "open"
+
+
+def test_log_event_severity_personalizada(monkeypatch):
+    buf = _capturar_logs(monkeypatch)
+    main.log_event("verify_failed", severity="WARNING", service="target")
+    data = json.loads(buf.getvalue().strip())
+    assert data["severity"] == "WARNING"
+    assert data["event"] == "verify_failed"
+    assert data["service"] == "target"
+
+
+def test_log_event_serializa_valores_no_triviales(monkeypatch):
+    # Campos anidados (dict) y listas no deben romper la línea JSON; quedan
+    # consultables en Cloud Logging (jsonPayload.diagnosis.severidad, etc.).
+    buf = _capturar_logs(monkeypatch)
+    main.log_event("diagnosed", diagnosis={"severidad": "alta", "confianza": 0.7},
+                   codes=[200, 503])
+    data = json.loads(buf.getvalue().strip())
+    assert data["diagnosis"]["severidad"] == "alta"
+    assert data["codes"] == [200, 503]
+
+
+def test_log_event_incluye_traza_en_excepcion(monkeypatch):
+    # Con exc_info=True adjuntamos el traceback (para remediation_failed).
+    buf = _capturar_logs(monkeypatch)
+    try:
+        raise RuntimeError("boom")
+    except RuntimeError:
+        main.log_event("remediation_failed", severity="ERROR", exc_info=True)
+    data = json.loads(buf.getvalue().strip())
+    assert data["severity"] == "ERROR"
+    assert "RuntimeError: boom" in data["exc_info"]
