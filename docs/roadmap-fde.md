@@ -21,7 +21,7 @@
 |---|---|---|
 | **Calidad** | (CI/CD, tests, lint) | ✅ hecho |
 | **Robustez** | puertas de deploy, colas | ✅ hecho (dead-letter + retry + gate de tráfico, verificado en vivo) |
-| **Observabilidad** | Step 8 (traces/SLI/SLO) | ⬜ siguiente |
+| **Observabilidad** | Step 8 (traces/SLI/SLO) | ✅ COMPLETA (O1–O5c, probada en vivo) |
 | **Evaluación** | Step 8 (evals/judge) | ✅ COMPLETA (E1–E4: golden+juez, puerta, scorecard, flywheel) |
 | **Seguridad** | Step 9 | ⬜ |
 | **Conocimiento** | Steps 3, 5, 12 (RAG/router) | ⬜ |
@@ -294,6 +294,8 @@ Conexión bonita: **el agente existe para proteger el budget del paciente.** Cad
 
 - Evaluar es **ponerle exámenes** al agente para saber si razona bien, **con números**, no "a ojo".
 - El **golden set** es el **banco de preguntas** del examen: casos de ejemplo con lo que esperaríamos de una buena respuesta. **Solo mide lo que tiene dentro** — lo que no está en el examen, no lo sabes (**punto ciego**).
+- Por eso **cada casuística nueva** (memoria/OOM, latencia, timeouts…) necesita **su propio caso**. Si amplías lo que hace el agente, **amplías el examen**, o te quedas **ciego justo donde cambió**. (¿Cómo descubres qué falta? La realidad te lo chiva → eso es el **flywheel**.)
+- Y ojo: **la relevancia depende del tipo de error**. El mismo diagnóstico ("la revisión no arranca") es **relevante** para un **503** pero **irrelevante** para una **latencia alta**. Por eso: un caso por casuística, cada uno con su idea de "buena respuesta".
 
 ### Dos correctores a la vez: el portero y el tribunal
 
