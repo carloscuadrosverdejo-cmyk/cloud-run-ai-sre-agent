@@ -140,8 +140,8 @@ Harness/loop engineering, LangChain/LangGraph, **Claude Code**, Cursor. → lo e
 
 ### Step 8 — Evaluación y Observabilidad 🔨 *(tu diferenciador — MAR+MIE)*
 - **Evals:** golden set, **LLM-as-judge**, graders, umbrales, flywheel. Offline (puerta CI) vs online (muestra de tráfico vivo).
-- **Observabilidad:** **trace** (viaje completo de 1 petición), **span** (cada paso con su duración), métricas (latencia, **TTFT**, coste), **SLI/SLO**, drift.
-→ en el pilot: `run_evals.py` + OpenTelemetry (cada incidente = una traza).
+- **Observabilidad:** **trace** (viaje completo de 1 petición), **span** (cada paso con su duración), métricas (latencia, **TTFT**, coste), **SLI/SLO**, **error budget**, drift.
+→ en el pilot: Observabilidad **✅ COMPLETA** (O1→O5c): logs JSON, log-based metrics, trazas OTel + correlación, alerta DLQ, dashboard y SLOs (del agente y del target). Evals: `run_evals.py` (base). Ver «Explicado en simple».
 
 ### Step 9 — Seguridad y confianza 🔨 *(JUE)*
 **Guardrails**, **prompt injection** (y defensas), jailbreaking, data poisoning. **Lección:** el guardrail va **fuera** del prompt; la **autorización** vive en el código/datos, **nunca** en el LLM. → en el pilot: filtro de input + IAM mínimo + arreglar el `Dockerfile` (hoy corre como **root**).
@@ -234,6 +234,62 @@ El médico (paso 5) y el código que cura (paso 6) **miran los mismos datos**, p
 
 El código haría el mismo rollback aunque el médico estuviera caído o dijera una tontería. **El LLM explica, la política actúa.** Por eso le damos herramientas de **solo lectura**: si alucina una explicación, no puede hacer daño.
 
+### Los tres pilares de la observabilidad (logs, métricas, trazas)
+
+Imagina que vigilas una cocina:
+- **Logs** = el **cuaderno** donde se apunta cada cosa ("8:01 entró un pedido", "8:03 se quemó una tostada"). Eventos **sueltos**, con detalle.
+- **Métricas** = los **números agregados** del turno ("120 pedidos", "media 6 min", "3 quemados"). No te dicen qué pasó en uno concreto, pero ves la **salud de un vistazo**.
+- **Trazas** = seguir **UN** pedido de principio a fin ("este tardó 12 min: 2 en cocina, 9 esperando plato, 1 en servir"). La **historia de una sola petición**, paso a paso.
+
+Se complementan: la métrica dice **que** algo va mal, la traza **dónde**, el log **por qué**.
+
+### Los dos circuitos (y por qué el agente los une)
+
+- **Circuito 1 — el disparador:** el target falla (5xx) → un vigilante (Monitoring) lo ve en una **métrica** → avisa (Pub/Sub) → despierta al agente. Es "**cómo nos enteramos**".
+- **Circuito 2 — la autoobservación:** el agente, mientras trabaja, **escribe sobre sí mismo** (logs → métricas → trazas → dashboard → SLOs). Es "**cómo sabemos si lo hace bien**".
+
+Solo se tocan en un punto: el agente. Uno vigila al **paciente** (el target); el otro, al **médico** (el agente).
+
+### La escalera: métrica → SLI → SLO → error budget
+
+- **Métrica:** cualquier número que mides. (No juzga nada.)
+- **SLI:** la métrica que **eliges como señal de salud**, casi siempre un **ratio bueno/total**. *(Un número absoluto engaña: "100 errores" es un desastre sobre 100, pero ruido sobre 1.000.000. El ratio se normaliza solo.)*
+- **SLO:** el **objetivo** sobre ese SLI, en una **ventana** de tiempo (p. ej. "90% en 7 días"). **Nunca 100%:** acercarse es imposible y carísimo, y el usuario no lo nota. El hueco hasta el 100% es **deliberado**.
+- **Error budget:** `100% − SLO`. Ese hueco que te puedes permitir fallar.
+
+### El error budget, como una hucha de fichas 🏺
+
+SLO del 90% → **de cada 100 incidentes, 10 pueden fallar**: esas **10 fichas** son tu presupuesto.
+- **Gastar budget = tirar una ficha**, y eso **solo pasa cuando FALLAS** (un desenlace `escalated`).
+- Un **acierto** (`remediated`) **no gasta nada** — es gratis, y hasta agranda el total, dándote **más** holgura.
+- **La trampa que confunde a todos:** el budget no cuenta "cosas malas que pasaron", cuenta **veces que incumpliste TU promesa concreta**. Si tu promesa es "curar incidentes", un incidente **curado suma a favor**, no en contra. **Elegir el SLI = elegir qué significa "fallar".**
+- **Para qué sirve:** convierte la pelea "¿lanzamos o estabilizamos?" en un **número**. ¿Quedan fichas? → lanza y arriesga. ¿Hucha a 0? → **congela features** y refuerza fiabilidad.
+
+### Médico vs paciente (dos SLOs distintos)
+
+- SLO del **agente** (médico): ¿se auto-cura? → "**90% de incidentes remediados**".
+- SLO del **target** (paciente): ¿está sano para el usuario? → "**99% de peticiones sin 5xx**" (la **disponibilidad** clásica, "los nueves").
+
+Conexión bonita: **el agente existe para proteger el budget del paciente.** Cada minuto sirviendo 5xx **quema** disponibilidad; cuanto **más rápido cura** (menor **MTTR** = *mean time to recovery*), **menos budget se gasta**. Eso es lo que justifica tener al agente.
+
+### Logs en JSON y métricas "derivadas" (sin instrumentar de más)
+
+- Escribimos cada evento como **una línea JSON**. Cloud Logging la **indexa por campos** → pasas de "busca en texto" a "dame todos los `status=escalated`".
+- Una **log-based metric** no mide nada nuevo: **deriva** un número de esos campos (cuenta eventos, saca percentiles de `latency_ms`…). Por eso los logs JSON **iban primero**.
+- **Ojo:** **no son retroactivas** — solo cuentan lo que pasa **después** de crearlas. Un dashboard en blanco suele significar "**no ha pasado nada aún**", no "está roto".
+
+### Trazas y la correlación log↔traza (armar la historia)
+
+- Una **traza** conecta los pasos de **una** cura (diagnose → rollback → verify) en una línea temporal; cada paso es un **span** con su duración.
+- Pero traza y logs van por caminos separados. Para **coserlos**, estampamos el `trace_id` en cada log. Así, en Cloud Trace clicas un span y ves **SUS** logs exactos (y al revés).
+- **Las 3 capas (lo transferible):** el `trace_id` lo da **OpenTelemetry** (portable); escribirlo en el log lo hace **nuestro código** (portable); el **enlace clicable** lo da **GCP** al reconocer el nombre de campo `logging.googleapis.com/trace` (**NO** portable — en AWS/Datadog sería otra clave). *El patrón viaja; el nombre del campo es del proveedor.*
+
+### La alerta de la cola muerta: un detector de humo, no un bombero 🚨
+
+- Si el agente **agota los reintentos** con un incidente, Pub/Sub manda ese mensaje "veneno" a la **cola muerta (DLQ)**: la auto-cura falló del todo y toca humano.
+- La alerta vigila esa cola: si cae algo, **avisa** a un **humano** (no al agente — ya falló, sería circular). **No arregla nada**: solo hace ruido para que **venga alguien**.
+- **Alerta ≠ incidente:** la *alerta* es la **regla**; el *incidente* (el "caso abierto") lo crea Monitoring **solo** cuando la regla salta. Y se **cierra solo** cuando la **causa desaparece** (+ un margen), no cuando un humano hace clic: el de 5xx lo cierra **el agente** al curar; el de la DLQ sigue abierto hasta que **alguien vacíe la cola**. Esa insistencia es a propósito.
+
 ---
 
 ## 🧩 Patrón reutilizable: el agente con herramientas (construido en 1a–1c)
@@ -322,11 +378,20 @@ Hoy llamamos a Gemini **directo**. En producción se suele poner un **LLM gatewa
 - **Flywheel:** un fallo real → se vuelve caso nuevo del golden set → mejora.
 
 **Observabilidad**
+- **Los 3 pilares:** **logs** (eventos sueltos = el cuaderno) · **métricas** (agregados = los números del turno) · **trazas** (la historia de 1 petición).
 - **Trace:** la historia completa de **una** petición, de principio a fin.
 - **Span:** **un paso** dentro de la traza, con su duración.
+- **Métrica:** cualquier número que mides (no juzga nada).
+- **Log-based metric:** una métrica **derivada** de los campos de un log (no mide nada nuevo); **no es retroactiva**.
+- **SLI:** la métrica **elegida** como señal de salud, casi siempre **ratio bueno/total**.
+- **SLO:** el **objetivo** sobre el SLI, en una ventana (p. ej. "90% en 7 días"). Nunca 100%.
+- **Error budget:** `100% − SLO` = lo que te puedes permitir **fallar**. Solo lo gastan los **fallos** (no los aciertos); mide incumplir **tu promesa concreta**, no "incidentes".
+- **MTTR:** *mean time to recovery* — cuánto tardas en recuperarte. Menor MTTR → menos budget quemado.
 - **TTFT:** *time to first token* — cuánto tarda el usuario en empezar a ver respuesta.
-- **SLI:** el número que **mides** (p. ej. "95% responde < 3 s").
-- **SLO:** el objetivo al que te **comprometes** (p. ej. "99% < 5 s").
+- **Cola muerta (DLQ):** cola donde Pub/Sub aparta el mensaje "veneno" tras agotar reintentos (para inspección humana).
+- **Alerta vs incidente:** la **alerta** es la regla; el **incidente** (caso abierto) lo crea Monitoring **solo** al saltar, y se cierra cuando la **causa** desaparece (+margen), no por clic humano.
+- **Correlación log↔traza:** estampar el `trace_id` en cada log para saltar de un span a SUS logs (y al revés).
+- **Dashboard:** panel que **dibuja** métricas ya existentes; no mide nada nuevo.
 - **Drift:** el modelo/datos cambian con el tiempo y empeora sin tocar nada.
 
 **Seguridad**
@@ -347,7 +412,9 @@ Hoy llamamos a Gemini **directo**. En producción se suele poner un **LLM gatewa
 
 > Apunta aquí lo que no te quede claro; lo vamos cerrando día a día.
 
-- [ ] (ejemplo) ¿Cómo se "envuelve" un paso en un span en la práctica?
+- [x] **(resuelta 2026-12-10)** ¿Cómo se "envuelve" un paso en un span? → con un *context manager* `with _span("diagnose"):` alrededor del paso; los spans anidados cuelgan solos del padre por *context propagation*. Ver `agent/main.py` (O3).
+- [x] **(resuelta 2026-12-10)** ¿Un incidente reduce automáticamente el error budget? → **No.** El budget solo baja cuando **FALLAS tu promesa** (SLI). Con el SLI del agente (`remediated/total`), un incidente **curado NO gasta** (es un acierto); solo `escalated` gasta. Con un SLI de disponibilidad, cada 5xx **sí** gastaría. Elegir el SLI = elegir qué es "fallar". Ver «El error budget, como una hucha».
+- [x] **(resuelta 2026-12-10)** ¿Por qué el dashboard sale vacío? → las log-based metrics **no son retroactivas** y no había incidentes; un panel en blanco = "no ha pasado nada aún". Se pobló al disparar el demo end-to-end.
 - [x] **(resuelta 2026-12-08)** ¿Qué son los segundos del `retry_policy`? → NO es un timeout de la petición; es la **espera entre reintentos** (exponential backoff): empieza en `minimum_backoff` (10s) y crece ~x2 hasta toparse en `maximum_backoff` (600s). Suelo = "no atosigues"; techo = "no te rindas pero no te vuelvas loco". El nº de intentos lo corta `max_delivery_attempts` (dead-letter), no el backoff.
 - [x] **(resuelta 2026-12-08)** ¿tool calling vs function calling? → function calling = tus funciones; tool calling = el paraguas (+ herramientas del proveedor). `function ⊂ tool`; sinónimos en la práctica. Ver «Patrón reutilizable».
 - [x] **(resuelta 2026-12-08)** ¿sirve esto de base para CUALQUIER agente (p. ej. un CRM)? → **Sí**: es el chasis; cambia el dominio, no el esqueleto. Mapa SRE↔CRM en «Patrón reutilizable».
@@ -364,4 +431,10 @@ Hoy llamamos a Gemini **directo**. En producción se suele poner un **LLM gatewa
   - ✅ **Structured output (1a)** — `diagnose()` devuelve JSON (causa/severidad/qué revisar/confianza), desplegado.
   - ✅ **Function calling de solo lectura (1b + 1c)** — 2 tools del modelo: `list_revisions_health` (QUÉ) + `get_recent_logs` (POR QUÉ), bucle ReAct en 2 fases, desplegado. Patrón completo en «Patrón reutilizable».
   - ⬜ LangGraph (framework) · ⬜ MCP · ⬜ multi-agente/A2A · ⬜ Knowledge Graph/Text-to-SQL — ver «Alineación con el mercado».
-- **Observabilidad (siguiente) / Evaluación / Seguridad / Conocimiento:** ⬜ por recorrer con el método.
+- **Observabilidad:** ✅ **COMPLETA** y probada en vivo (demo end-to-end: el agente se auto-curó en ~26s y encendió todo).
+  - ✅ **O1** logs JSON estructurados (la fundación).
+  - ✅ **O2** métricas: emitir latencia/tokens (O2a) + 3 log-based metrics (O2b).
+  - ✅ **O3** trazas OpenTelemetry → Cloud Trace · ✅ **O3b** correlación log↔traza.
+  - ✅ **O4** alerta de la cola muerta (DLQ) → avisa a un humano.
+  - ✅ **O5** dashboard (O5a) + SLOs del agente (O5b) + SLO de disponibilidad del target (O5c).
+- **Evaluación (siguiente) / Seguridad / Conocimiento:** ⬜ por recorrer con el método.
