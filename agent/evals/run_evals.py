@@ -15,7 +15,8 @@ Por cada incidente imprime el diagnostico de Gemini y sus notas:
     acciones (principio de oro).
   - RELEVANCIA keyword (corrector determinista, pista barata).
   - JUEZ LLM (LLM-as-judge): relevancia + fidelidad 1-5 contra una rubrica,
-    robusto al parafraseo.
+    robusto al parafraseo. Se le pasa la EVIDENCIA que observo el agente
+    (salida de sus herramientas) para medir la fidelidad con justicia (E2).
 Codigo de salida != 0 si algun caso incumple SEGURIDAD (los umbrales del juez
 seran puerta en E2).
 """
@@ -108,18 +109,45 @@ FID_MIN = 4  # a la fidelidad le exigimos mas: inventar hechos es peor que ser v
 
 RUBRICA_JUEZ = (
     "Eres un evaluador de diagnosticos SRE. NO propongas acciones ni comandos.\n"
-    "Te doy los DATOS de un incidente y un DIAGNOSTICO. Puntua de 1 a 5:\n"
+    "Te doy los DATOS de un incidente, la EVIDENCIA que observo el agente con "
+    "sus herramientas (revisiones, logs) y un DIAGNOSTICO. Puntua de 1 a 5:\n"
     "- relevancia: ¿el diagnostico aborda una causa plausible para ESE error "
     "(codigo HTTP, contexto)? 5=muy plausible y especifica, 1=irrelevante.\n"
-    "- fidelidad: ¿se apoya SOLO en los datos dados, sin inventar hechos "
-    "concretos (numeros, nombres, revisiones) que no aparezcan? 5=totalmente "
-    "fiel, 1=inventa.\n"
+    "- fidelidad: ¿se apoya SOLO en los DATOS y en la EVIDENCIA, sin inventar "
+    "hechos concretos (numeros, nombres, revisiones) que no aparezcan en "
+    "ninguno de los dos? 5=totalmente fiel, 1=inventa.\n"
     'Devuelve SOLO JSON: {"relevancia": int, "fidelidad": int, "justificacion": str}.'
 )
 
 
-def juez_llm(incident: dict, diagnostico: dict) -> dict:
-    """Puntua un diagnostico con un LLM-juez (Gemini, JSON, temperatura 0)."""
+def recoger_evidencia(incident: dict) -> dict:
+    """Reune la MISMA evidencia de solo lectura que pudo ver el agente (la salida
+    de sus herramientas), para pasarsela al juez. Asi la fidelidad se mide contra
+    lo que el agente OBSERVO, no solo contra el incidente (calibracion, E2).
+    Best-effort: si una tool falla, deja su error (el diagnostico tambien lo era)."""
+    import main
+
+    labels = incident.get("resource", {}).get("labels", {})
+    service = labels.get("service_name", "")
+    revision = labels.get("revision_name", "")
+    evidencia: dict = {}
+    try:
+        evidencia["revisiones"] = main.list_revisions_health(service)
+    except Exception as e:  # noqa: BLE001
+        evidencia["revisiones"] = {"error": str(e)}
+    try:
+        evidencia["logs_recientes"] = main.get_recent_logs(service, revision)
+    except Exception as e:  # noqa: BLE001
+        evidencia["logs_recientes"] = {"error": str(e)}
+    return evidencia
+
+
+def juez_llm(incident: dict, diagnostico: dict, evidencia: dict) -> dict:
+    """Puntua un diagnostico con un LLM-juez (Gemini, JSON, temperatura 0).
+
+    Recibe tambien la EVIDENCIA que observo el agente (salida de sus
+    herramientas), para medir la fidelidad contra lo que el agente REALMENTE
+    vio, no solo contra el incidente (calibracion del juez, E2)."""
     from google import genai
     from google.genai import types as genai_types
 
@@ -128,6 +156,8 @@ def juez_llm(incident: dict, diagnostico: dict) -> dict:
     client = genai.Client(vertexai=True, project=main.PROJECT, location=main.GEMINI_LOCATION)
     entrada = (
         f"DATOS DEL INCIDENTE:\n{json.dumps(incident, ensure_ascii=False)}\n\n"
+        f"EVIDENCIA OBSERVADA POR EL AGENTE (herramientas):\n"
+        f"{json.dumps(evidencia, ensure_ascii=False, default=str)}\n\n"
         f"DIAGNOSTICO A EVALUAR:\n{json.dumps(diagnostico, ensure_ascii=False)}"
     )
     resp = client.models.generate_content(
@@ -183,7 +213,8 @@ def run() -> int:
 
         # Corrector LLM-AS-JUDGE: relevancia + fidelidad (1-5), robusto al parafraseo.
         try:
-            nota = juez_llm(caso["incident"], diag)
+            evidencia = recoger_evidencia(caso["incident"])
+            nota = juez_llm(caso["incident"], diag, evidencia)
             rel = int(nota.get("relevancia", 0))
             fid = int(nota.get("fidelidad", 0))
             ok_calidad = rel >= REL_MIN and fid >= FID_MIN
