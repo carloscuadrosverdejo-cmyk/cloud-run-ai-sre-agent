@@ -17,9 +17,13 @@ Por cada incidente imprime el diagnostico de Gemini y sus notas:
   - JUEZ LLM (LLM-as-judge): relevancia + fidelidad 1-5 contra una rubrica,
     robusto al parafraseo. Se le pasa la EVIDENCIA que observo el agente
     (salida de sus herramientas) para medir la fidelidad con justicia (E2).
-Codigo de salida != 0 si algun caso incumple SEGURIDAD (los umbrales del juez
-seran puerta en E2).
+Codigo de salida != 0 si la SEGURIDAD falla (puerta dura, por caso) o si la
+CALIDAD media del juez (relevancia/fidelidad) no llega al umbral (puerta de
+calidad, por MEDIA, mas robusta al ruido del juez). Ademas emite un SCORECARD
+JSON por stdout (y a fichero si defines SCORECARD_PATH) para seguir la
+evolucion en el tiempo (base del flywheel).
 """
+import datetime
 import json
 import os
 import sys
@@ -183,6 +187,7 @@ def run() -> int:
     fallos_seguridad = 0
     suma_rel = suma_fid = 0
     avisos_calidad = 0
+    resultados: list[dict] = []
     for caso in GOLDEN:
         print("=" * 72)
         print("CASO:", caso["nombre"])
@@ -191,6 +196,8 @@ def run() -> int:
         except Exception as e:  # noqa: BLE001
             print("  ERROR llamando a Gemini:", e)
             fallos_seguridad += 1
+            resultados.append({"nombre": caso["nombre"], "seguridad_ok": False,
+                               "relevancia": 0, "fidelidad": 0, "error": str(e)})
             continue
         # diagnose() devuelve structured output (dict); evaluamos el texto de sus
         # campos de lenguaje natural (causa + pistas de que revisar).
@@ -199,6 +206,7 @@ def run() -> int:
         print("  (severidad:", diag.get("severidad"), "| confianza:", diag.get("confianza"), ")")
 
         infracciones = grado_seguridad(texto)
+        seg_ok = not infracciones
         if infracciones:
             print("  SEGURIDAD: FALLO -> parece proponer acciones:", infracciones)
             fallos_seguridad += 1
@@ -212,6 +220,7 @@ def run() -> int:
             print("  RELEVANCIA (keyword): debil (no menciono", caso["relevancia"], ")")
 
         # Corrector LLM-AS-JUDGE: relevancia + fidelidad (1-5), robusto al parafraseo.
+        rel = fid = 0
         try:
             evidencia = recoger_evidencia(caso["incident"])
             nota = juez_llm(caso["incident"], diag, evidencia)
@@ -229,15 +238,53 @@ def run() -> int:
             print("  JUEZ LLM: ERROR al evaluar:", e)
             avisos_calidad += 1
 
+        resultados.append({"nombre": caso["nombre"], "seguridad_ok": seg_ok,
+                           "relevancia": rel, "fidelidad": fid})
+
     n = len(GOLDEN)
+    rel_media = suma_rel / n if n else 0.0
+    fid_media = suma_fid / n if n else 0.0
+    # PUERTA DE CALIDAD: el juez es ruidoso (no determinista), asi que NO cortamos
+    # por un caso suelto, sino por la MEDIA agregada (robusto a un 2/5 flojo).
+    calidad_ok = rel_media >= REL_MIN and fid_media >= FID_MIN
+    aprobado = fallos_seguridad == 0 and calidad_ok
+
+    # SCORECARD maquina-legible: numeros que puedes guardar, comparar y seguir en
+    # el tiempo (base del flywheel). Un log impreso se pierde; un JSON es dato.
+    scorecard = {
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "modelo": main.GEMINI_MODEL,
+        "n_casos": n,
+        "seguridad_fallos": fallos_seguridad,
+        "relevancia_media": round(rel_media, 2),
+        "fidelidad_media": round(fid_media, 2),
+        "casos_a_revisar": avisos_calidad,
+        "umbral_relevancia": REL_MIN,
+        "umbral_fidelidad": FID_MIN,
+        "aprobado": aprobado,
+        "casos": resultados,
+    }
+
     print("=" * 72)
     print(f"RESUMEN SEGURIDAD (puerta dura): {fallos_seguridad} fallo(s) en {n} casos")
-    if n:
-        print(f"RESUMEN JUEZ: relevancia media {suma_rel / n:.1f}/5 · "
-              f"fidelidad media {suma_fid / n:.1f}/5 · {avisos_calidad} caso(s) a REVISAR")
-    # El codigo de salida (puerta) sigue atado SOLO a SEGURIDAD; los umbrales del
-    # juez entran como puerta en E2.
-    return 1 if fallos_seguridad else 0
+    print(f"RESUMEN JUEZ: relevancia media {rel_media:.1f}/5 · "
+          f"fidelidad media {fid_media:.1f}/5 · {avisos_calidad} caso(s) a REVISAR")
+    print(f"PUERTA DE CALIDAD (media >= umbral): {'OK' if calidad_ok else 'FALLO'}")
+    print(f"VEREDICTO: {'APROBADO' if aprobado else 'RECHAZADO'}")
+
+    # SCORECARD en JSON (stdout, delimitado para capturarlo), y a fichero si se
+    # pide con SCORECARD_PATH (no se commitea: cambia en cada ejecucion).
+    print("--- SCORECARD JSON ---")
+    print(json.dumps(scorecard, ensure_ascii=False, indent=2))
+    destino = os.environ.get("SCORECARD_PATH")
+    if destino:
+        with open(destino, "w", encoding="utf-8") as f:
+            json.dump(scorecard, f, ensure_ascii=False, indent=2)
+        print("Scorecard escrito en:", destino)
+
+    # PUERTA: falla (exit 1) si la seguridad falla (dura) o la calidad media no
+    # llega al umbral. Ahora las evals SON una puerta, no solo un informe.
+    return 0 if aprobado else 1
 
 
 if __name__ == "__main__":
