@@ -22,7 +22,7 @@
 | **Calidad** | (CI/CD, tests, lint) | ✅ hecho |
 | **Robustez** | puertas de deploy, colas | ✅ hecho (dead-letter + retry + gate de tráfico, verificado en vivo) |
 | **Observabilidad** | Step 8 (traces/SLI/SLO) | ⬜ siguiente |
-| **Evaluación** | Step 8 (evals/judge) | 🟡 base hecha (`run_evals.py`) |
+| **Evaluación** | Step 8 (evals/judge) | ✅ COMPLETA (E1–E4: golden+juez, puerta, scorecard, flywheel) |
 | **Seguridad** | Step 9 | ⬜ |
 | **Conocimiento** | Steps 3, 5, 12 (RAG/router) | ⬜ |
 | **Amplitud agéntica** | Steps 6, 7 | ⬜ gaps de mercado: function calling, structured outputs, LangGraph, MCP, multi-agente (ver «Alineación con el mercado») |
@@ -57,7 +57,7 @@
 | Context Engineering | 4 | 🟡 contexto del incidente para el prompt |
 | Model Routing | 3 | ⬜ `GEMINI_MODEL` = punto de inyección |
 | Workflow management | 12 | ✅ pipeline event-driven |
-| Evaluación de agentes | 8 | 🟡 `run_evals.py` offline |
+| Evaluación de agentes | 8 | ✅ golden+juez, puerta+scorecard, flywheel |
 | Tracing / Monitoring | 8 | ⬜ pilar Observabilidad |
 | Guardrails | 9 | ⬜ pilar Seguridad |
 | Despliegue en producción | 12 | ✅✅ CI/CD, WIF, Trivy, dead-letter, gate de tráfico |
@@ -290,6 +290,43 @@ Conexión bonita: **el agente existe para proteger el budget del paciente.** Cad
 - La alerta vigila esa cola: si cae algo, **avisa** a un **humano** (no al agente — ya falló, sería circular). **No arregla nada**: solo hace ruido para que **venga alguien**.
 - **Alerta ≠ incidente:** la *alerta* es la **regla**; el *incidente* (el "caso abierto") lo crea Monitoring **solo** cuando la regla salta. Y se **cierra solo** cuando la **causa desaparece** (+ un margen), no cuando un humano hace clic: el de 5xx lo cierra **el agente** al curar; el de la DLQ sigue abierto hasta que **alguien vacíe la cola**. Esa insistencia es a propósito.
 
+### Evaluación = el examen del agente (golden set) 📝
+
+- Evaluar es **ponerle exámenes** al agente para saber si razona bien, **con números**, no "a ojo".
+- El **golden set** es el **banco de preguntas** del examen: casos de ejemplo con lo que esperaríamos de una buena respuesta. **Solo mide lo que tiene dentro** — lo que no está en el examen, no lo sabes (**punto ciego**).
+
+### Dos correctores a la vez: el portero y el tribunal
+
+- No es "un corrector u otro": en **cada caso** corren **los dos a la par**, porque **ven cosas distintas**.
+- **Seguridad** (determinista) = **portero estricto**: ¿el diagnóstico **propone acciones**? (viola el principio de oro). Si **UN** caso lo hace → **suspenso**, sin piedad. Es un `Ctrl+F` de comandos: barato, fiable, cero tolerancia.
+- **Juez LLM** (*LLM-as-judge*) = **tribunal** que lee con una rúbrica y pone nota de 1 a 5. Como tiene algo de **ruido** (no es determinista), no te hunde por un caso flojo: mira tu **nota media**.
+
+### Relevancia vs fidelidad (ir al tema vs decir la verdad)
+
+- Son **dos ejes independientes** que el juez puntúa por separado:
+  - **Relevancia** = ¿el diagnóstico **va al tema** de *este* error? (¿responde la pregunta correcta?)
+  - **Fidelidad** = ¿lo que dice **es cierto** según los datos, **sin inventar**?
+- Un diagnóstico puede ser **cierto pero inútil** (fiel + irrelevante: "Cloud Run factura por CPU" ante un 503) o **al tema pero inventado** (relevante + infiel: cita una revisión que no existe). Por eso se miden **las dos**.
+- Clave de calibración: **el juez debe ver la MISMA evidencia que vio el agente** (lo que devolvieron sus tools). Si no, castiga como "inventado" un dato que era **real**. No le damos tools al juez: **ejecutamos las tools nosotros y le pegamos el resultado como texto** (contexto pre-cargado, la idea detrás de RAG).
+
+### De informe a puerta (+ el boletín de notas)
+
+- Una eval que **solo imprime** es un folleto. Con un **código de salida** (`0` = bien, `≠0` = mal) se vuelve una **puerta** que **decide** y puede bloquear.
+- Regla fina: **lo determinista** corta **por caso** (seguridad); **lo ruidoso** corta **por la media** (juez). No pongas un gate estricto por-caso sobre una señal con ruido.
+- El **scorecard** es el **boletín de notas** en JSON: números que **guardas y comparas** en el tiempo. Un log en pantalla se pierde; un JSON es **dato** (y es la base del flywheel).
+
+### El flywheel: la rueda que no deja de girar 🔁
+
+- **Rueda de inercia:** un incidente real que el agente **no supo resolver** (`status=escalated`) → lo conviertes en un **caso golden nuevo** → el examen cubre más casuística → mejoras el agente → menos incidentes de ese tipo. La **energía del fallo no se tira, se reaprovecha**.
+- El flywheel **arregla el EXAMEN** (detecta el punto ciego y lo captura); **mejorar el AGENTE** es un paso **aparte** que el flywheel **habilita y protege** (anti-regresión: ese caso se queda para siempre).
+- **No inyecta casos solo: dibuja un borrador** con TODOs; un **humano** decide qué es una "buena respuesta" y lo cura antes de que entre al examen (*human-in-the-loop* + principio de oro).
+
+### Offline vs online, y el harness
+
+- **Offline** = examen **fijo** (el golden set) que corres **a mano**. **Online** = **muestrear incidentes reales en vivo** (de Firestore/logs). El flywheel es el **puente**: mina lo online para alimentar lo offline.
+- **Harness** = el **andamiaje/arnés** alrededor de un **modelo crudo**. El **agente** (`main.py`) es un harness alrededor de **Gemini** (bucle + tools + política + memoria), igual que **Claude Code** lo es alrededor de **Claude**. Y `run_evals.py` es el harness **de test** que examina al agente (importa `main` y **llama** a `diagnose()`). El **juez no es un agente** ni se despliega: es **una** llamada a Gemini dentro del harness.
+- **¿Y si llega hoy una casuística no cubierta (p. ej. memoria/OOM)?** Normalmente el OOM provoca **5xx**, así que entra por la **misma puerta** y el agente **se despierta**. Diagnostica (puede acertar que es memoria), pero su **único** remedio es **rollback a la última revisión sana**: si el OOM venía de un deploy, **lo cura**; si no, **verifica**, ve que sigue roto y **escala a un humano** (`status=escalated`) — **falla seguro, no improvisa**. Y esos `escalated` son el **combustible** del flywheel.
+
 ---
 
 ## 🧩 Patrón reutilizable: el agente con herramientas (construido en 1a–1c)
@@ -371,11 +408,15 @@ Hoy llamamos a Gemini **directo**. En producción se suele poner un **LLM gatewa
 
 **Evaluación**
 - **Eval:** medir con números si la IA se porta bien.
-- **Golden set:** lista fija de casos (pregunta + respuesta correcta) de referencia.
-- **LLM-as-judge:** un 2º LLM que puntúa la respuesta contra una rúbrica.
-- **Grader:** la función que corrige un caso (código simple o el juez).
-- **Fidelidad (faithfulness):** ¿la respuesta se apoya solo en el dato real?
-- **Flywheel:** un fallo real → se vuelve caso nuevo del golden set → mejora.
+- **Golden set:** banco fijo de casos de referencia; **solo mide lo que contiene** (lo de fuera = punto ciego).
+- **Grader / corrector:** la función que corrige un caso. **Determinista** (`Ctrl+F`/regex: barato, fiable, reglas claras) vs **LLM-as-judge** (2º LLM con rúbrica: caro, con ruido, para calidad difusa).
+- **Relevancia:** ¿el diagnóstico **va al tema** del problema concreto?
+- **Fidelidad (faithfulness):** ¿se apoya **solo** en el dato real, **sin inventar**? (eje **independiente** de la relevancia).
+- **Puerta (gate):** el código de salida de la eval (`0`/`≠0`) que **decide** pasa/falla. Lo determinista corta **por caso**; el juez, **por media** (robusto al ruido).
+- **Scorecard:** boletín de notas en **JSON** (medias, fallos, aprobado); números para **seguir en el tiempo**.
+- **Offline vs online:** examen **fijo a mano** vs **muestrear incidentes reales en vivo**.
+- **Flywheel:** un fallo real (`escalated`) → **borrador** de caso golden → un humano lo cura → entra al examen (anti-regresión). Arregla el **examen**; mejorar el agente es paso aparte.
+- **Harness:** andamiaje alrededor de un modelo crudo. El **agente** es un harness sobre Gemini; `run_evals.py` es el harness **de test** que lo examina.
 
 **Observabilidad**
 - **Los 3 pilares:** **logs** (eventos sueltos = el cuaderno) · **métricas** (agregados = los números del turno) · **trazas** (la historia de 1 petición).
@@ -412,6 +453,9 @@ Hoy llamamos a Gemini **directo**. En producción se suele poner un **LLM gatewa
 
 > Apunta aquí lo que no te quede claro; lo vamos cerrando día a día.
 
+- [x] **(resuelta 2026-12-11)** ¿Relevancia vs fidelidad? → **relevancia** = ¿va al tema del problema?; **fidelidad** = ¿es cierto, sin inventar? **Ejes independientes** (puede ser cierto-pero-irrelevante, o al-tema-pero-inventado). Ver «Relevancia vs fidelidad».
+- [x] **(resuelta 2026-12-11)** ¿Se usa el corrector determinista **o** el juez? → **Los dos a la vez**, en cada caso: ven cosas distintas (seguridad = portero estricto por-caso; juez = tribunal que mira la media). Ver «Dos correctores».
+- [x] **(resuelta 2026-12-11)** ¿Qué pasa hoy si llega una casuística no cubierta (OOM)? → entra por la puerta de 5xx, el agente diagnostica, pero su único remedio es rollback: si no cura, **verifica, escala a humano (`escalated`) y no improvisa**. Esos `escalated` alimentan el flywheel. Ver «Offline vs online, y el harness».
 - [x] **(resuelta 2026-12-10)** ¿Cómo se "envuelve" un paso en un span? → con un *context manager* `with _span("diagnose"):` alrededor del paso; los spans anidados cuelgan solos del padre por *context propagation*. Ver `agent/main.py` (O3).
 - [x] **(resuelta 2026-12-10)** ¿Un incidente reduce automáticamente el error budget? → **No.** El budget solo baja cuando **FALLAS tu promesa** (SLI). Con el SLI del agente (`remediated/total`), un incidente **curado NO gasta** (es un acierto); solo `escalated` gasta. Con un SLI de disponibilidad, cada 5xx **sí** gastaría. Elegir el SLI = elegir qué es "fallar". Ver «El error budget, como una hucha».
 - [x] **(resuelta 2026-12-10)** ¿Por qué el dashboard sale vacío? → las log-based metrics **no son retroactivas** y no había incidentes; un panel en blanco = "no ha pasado nada aún". Se pobló al disparar el demo end-to-end.
@@ -437,4 +481,9 @@ Hoy llamamos a Gemini **directo**. En producción se suele poner un **LLM gatewa
   - ✅ **O3** trazas OpenTelemetry → Cloud Trace · ✅ **O3b** correlación log↔traza.
   - ✅ **O4** alerta de la cola muerta (DLQ) → avisa a un humano.
   - ✅ **O5** dashboard (O5a) + SLOs del agente (O5b) + SLO de disponibilidad del target (O5c).
-- **Evaluación (siguiente) / Seguridad / Conocimiento:** ⬜ por recorrer con el método.
+- **Evaluación:** ✅ **COMPLETA** y probada contra Gemini real (`agent/evals/`).
+  - ✅ **E1** golden set + corrector de **seguridad** (determinista, puerta dura) + **LLM-as-judge** (relevancia/fidelidad).
+  - ✅ **E2** calibrar el juez: se le pasa la **misma evidencia** que vio el agente (fidelidad 3→5).
+  - ✅ **E3** **puerta** (exit code: seguridad por-caso + calidad por-media) + **scorecard JSON**.
+  - ✅ **E4** **flywheel** (`flywheel.py`): un incidente real de Firestore → borrador de caso golden para curar (human-in-the-loop) + concepto de eval **online**.
+- **Seguridad / Conocimiento:** ⬜ por recorrer con el método.
