@@ -176,12 +176,16 @@ Coding con agentes, AI system design (trade-offs calidad/latencia/coste/segurida
 
 > La versión "sin jerga" de lo mismo, para releer y entender la intuición antes que el detalle técnico.
 
+> **Cómo leer esto (🔧 chasis vs 🎨 variante):** en cada analogía marco qué es **🔧 chasis** (el patrón **reutilizable** en cualquier agente) y qué es **🎨 variante** (lo que **cambia con el dominio o el proveedor**). Regla rápida: el **chasis** son los *conceptos y el flujo*; la **variante** son los *nombres propios* (Cloud Run, 5xx, rollback, GCP…). El mapa completo a otro dominio está en «🧩 Patrón reutilizable».
+
 ### El agente es un médico de urgencias
 
 El agente es el **médico** del servicio. Cuando algo falla, le llega un "parte del incidente" y tiene que explicar qué pasó.
 
 - **Antes:** recibía solo una **ficha de papel** con 4 datos (qué servicio, qué error, cuánto se pasó del umbral) y tenía que opinar con **nada más**. Era un médico diagnosticando **por teléfono**, sin ver al paciente. Adivinaba mucho.
 - **Ahora:** le dimos **instrumentos para mirar** (de solo lectura): puede consultar *qué versiones existen y cuáles están sanas* y *leer los logs de error*. Observa y **luego** explica. Pero sigue sin poder **tocar** nada.
+
+> 🔧 **Chasis:** observar con herramientas de **solo lectura** antes de opinar. · 🎨 **Variante:** qué "instrumentos" miras (aquí revisiones/logs; en otro dominio, historial o base de conocimiento).
 
 ### Cómo funciona "pedir una herramienta" (function calling)
 
@@ -200,9 +204,13 @@ Gemini: "ah, la revisión mala no está sana,
 
 Ese bucle (pedir → ejecutamos → le devolvemos → sigue) es **ReAct**. Y la regla se mantiene: **el modelo pide mirar; quien decide ejecutar somos nosotros.**
 
+> 🔧 **Chasis:** el bucle **ReAct** (pedir → ejecutamos → devolvemos) y que **quien ejecuta eres tú**. · 🎨 **Variante:** qué herramientas declaras.
+
 ### Por qué "dos fases"
 
 Gemini no deja usar **herramientas** y pedir la respuesta en **JSON ordenado** en la misma llamada. Así que: **fase 1** el médico mira (con herramientas), **fase 2** entrega el informe en JSON (sin herramientas).
+
+> 🔧 **Chasis:** separar **observar** (con tools) de **reportar** (JSON ordenado). · 🎨 **Variante:** que sea obligatorio es un límite de **esta** API (Gemini); otro proveedor podría no forzarlo.
 
 ### El IAM, como un edificio con tarjetas de acceso
 
@@ -210,6 +218,8 @@ Gemini no deja usar **herramientas** y pedir la respuesta en **JSON ordenado** e
 - Un **rol** es el **juego de puertas** que abre esa tarjeta.
 - **Mínimo privilegio** = darle solo las puertas que necesita (leer logs: `logging.viewer`, no `admin`).
 - Los permisos de proyecto **los da un humano**, nunca el robot del despliegue → así **el robot no puede abrirse puertas a sí mismo** (sin escalada de privilegios).
+
+> 🔧 **Chasis:** **mínimo privilegio** + identidad de **máquina** + que los permisos los dé un **humano** (sin autoescalada). · 🎨 **Variante:** el mecanismo (service account/roles de GCP; en otra nube, otros nombres).
 
 ### Cómo cura, de principio a fin (sin humanos)
 
@@ -225,6 +235,8 @@ Gemini no deja usar **herramientas** y pedir la respuesta en **JSON ordenado** e
 7. GUARDAR lo ocurrido (memoria + auditoría)
 ```
 
+> 🔧 **Chasis:** el flujo **disparador → observar → decidir → actuar (con control) → recordar**. · 🎨 **Variante:** cada paso concreto (5xx, rollback, Firestore…).
+
 ### El corazón de todo: dos lecturas que nunca se cruzan
 
 El médico (paso 5) y el código que cura (paso 6) **miran los mismos datos**, pero:
@@ -233,6 +245,8 @@ El médico (paso 5) y el código que cura (paso 6) **miran los mismos datos**, p
 - el **código** los usa para **decidir y actuar** (curar), **por su cuenta**.
 
 El código haría el mismo rollback aunque el médico estuviera caído o dijera una tontería. **El LLM explica, la política actúa.** Por eso le damos herramientas de **solo lectura**: si alucina una explicación, no puede hacer daño.
+
+> 🔧 **Chasis:** **puro chasis** — *el LLM explica, la política actúa*; vale para **todo** lo que tenga efectos reales. · 🎨 **Variante:** cuál es "la acción" (rollback, escribir en un CRM, enviar un correo).
 
 ### Los tres pilares de la observabilidad (logs, métricas, trazas)
 
@@ -243,6 +257,8 @@ Imagina que vigilas una cocina:
 
 Se complementan: la métrica dice **que** algo va mal, la traza **dónde**, el log **por qué**.
 
+> 🔧 **Chasis:** pensar en **logs / métricas / trazas** como tres vistas que se complementan. · 🎨 **Variante:** la herramienta (Cloud Logging/Monitoring/Trace; en otro sitio, Datadog, etc.).
+
 ### Los dos circuitos (y por qué el agente los une)
 
 - **Circuito 1 — el disparador:** el target falla (5xx) → un vigilante (Monitoring) lo ve en una **métrica** → avisa (Pub/Sub) → despierta al agente. Es "**cómo nos enteramos**".
@@ -250,12 +266,16 @@ Se complementan: la métrica dice **que** algo va mal, la traza **dónde**, el l
 
 Solo se tocan en un punto: el agente. Uno vigila al **paciente** (el target); el otro, al **médico** (el agente).
 
+> 🔧 **Chasis:** separar "**cómo me entero**" de "**cómo sé si lo hago bien**". · 🎨 **Variante:** el disparador y las señales concretas.
+
 ### La escalera: métrica → SLI → SLO → error budget
 
 - **Métrica:** cualquier número que mides. (No juzga nada.)
 - **SLI:** la métrica que **eliges como señal de salud**, casi siempre un **ratio bueno/total**. *(Un número absoluto engaña: "100 errores" es un desastre sobre 100, pero ruido sobre 1.000.000. El ratio se normaliza solo.)*
 - **SLO:** el **objetivo** sobre ese SLI, en una **ventana** de tiempo (p. ej. "90% en 7 días"). **Nunca 100%:** acercarse es imposible y carísimo, y el usuario no lo nota. El hueco hasta el 100% es **deliberado**.
 - **Error budget:** `100% − SLO`. Ese hueco que te puedes permitir fallar.
+
+> 🔧 **Chasis:** **toda la escalera** métrica→SLI→SLO→budget (sirve para cualquier servicio). · 🎨 **Variante:** qué métrica eliges como SLI y qué objetivo fijas.
 
 ### El error budget, como una hucha de fichas 🏺
 
@@ -265,6 +285,8 @@ SLO del 90% → **de cada 100 incidentes, 10 pueden fallar**: esas **10 fichas**
 - **La trampa que confunde a todos:** el budget no cuenta "cosas malas que pasaron", cuenta **veces que incumpliste TU promesa concreta**. Si tu promesa es "curar incidentes", un incidente **curado suma a favor**, no en contra. **Elegir el SLI = elegir qué significa "fallar".**
 - **Para qué sirve:** convierte la pelea "¿lanzamos o estabilizamos?" en un **número**. ¿Quedan fichas? → lanza y arriesga. ¿Hucha a 0? → **congela features** y refuerza fiabilidad.
 
+> 🔧 **Chasis:** solo **los fallos** gastan budget, y **elegir el SLI = definir "fallar"**. · 🎨 **Variante:** el valor del SLO y qué cuentas como fallo.
+
 ### Médico vs paciente (dos SLOs distintos)
 
 - SLO del **agente** (médico): ¿se auto-cura? → "**90% de incidentes remediados**".
@@ -272,11 +294,15 @@ SLO del 90% → **de cada 100 incidentes, 10 pueden fallar**: esas **10 fichas**
 
 Conexión bonita: **el agente existe para proteger el budget del paciente.** Cada minuto sirviendo 5xx **quema** disponibilidad; cuanto **más rápido cura** (menor **MTTR** = *mean time to recovery*), **menos budget se gasta**. Eso es lo que justifica tener al agente.
 
+> 🔧 **Chasis:** distinguir el SLO **del agente** del SLO **del sistema que cuida**. · 🎨 **Variante:** los números (90% remediado, 99% sin 5xx).
+
 ### Logs en JSON y métricas "derivadas" (sin instrumentar de más)
 
 - Escribimos cada evento como **una línea JSON**. Cloud Logging la **indexa por campos** → pasas de "busca en texto" a "dame todos los `status=escalated`".
 - Una **log-based metric** no mide nada nuevo: **deriva** un número de esos campos (cuenta eventos, saca percentiles de `latency_ms`…). Por eso los logs JSON **iban primero**.
 - **Ojo:** **no son retroactivas** — solo cuentan lo que pasa **después** de crearlas. Un dashboard en blanco suele significar "**no ha pasado nada aún**", no "está roto".
+
+> 🔧 **Chasis:** **log estructurado primero, métricas derivadas después**, y "no son retroactivas". · 🎨 **Variante:** los campos y el motor (Cloud Logging).
 
 ### Trazas y la correlación log↔traza (armar la historia)
 
@@ -284,11 +310,15 @@ Conexión bonita: **el agente existe para proteger el budget del paciente.** Cad
 - Pero traza y logs van por caminos separados. Para **coserlos**, estampamos el `trace_id` en cada log. Así, en Cloud Trace clicas un span y ves **SUS** logs exactos (y al revés).
 - **Las 3 capas (lo transferible):** el `trace_id` lo da **OpenTelemetry** (portable); escribirlo en el log lo hace **nuestro código** (portable); el **enlace clicable** lo da **GCP** al reconocer el nombre de campo `logging.googleapis.com/trace` (**NO** portable — en AWS/Datadog sería otra clave). *El patrón viaja; el nombre del campo es del proveedor.*
 
+> 🔧 **Chasis:** el patrón de **3 capas** (OTel + tu código estampan el `trace_id`). · 🎨 **Variante:** el **nombre de campo** clicable es del proveedor (GCP aquí; AWS/Datadog usan otro).
+
 ### La alerta de la cola muerta: un detector de humo, no un bombero 🚨
 
 - Si el agente **agota los reintentos** con un incidente, Pub/Sub manda ese mensaje "veneno" a la **cola muerta (DLQ)**: la auto-cura falló del todo y toca humano.
 - La alerta vigila esa cola: si cae algo, **avisa** a un **humano** (no al agente — ya falló, sería circular). **No arregla nada**: solo hace ruido para que **venga alguien**.
 - **Alerta ≠ incidente:** la *alerta* es la **regla**; el *incidente* (el "caso abierto") lo crea Monitoring **solo** cuando la regla salta. Y se **cierra solo** cuando la **causa desaparece** (+ un margen), no cuando un humano hace clic: el de 5xx lo cierra **el agente** al curar; el de la DLQ sigue abierto hasta que **alguien vacíe la cola**. Esa insistencia es a propósito.
+
+> 🔧 **Chasis:** "**detector de humo ≠ bombero**" (avisar a un humano cuando la auto-cura falla) y **alerta ≠ incidente**. · 🎨 **Variante:** el medio (Pub/Sub DLQ + Monitoring).
 
 ### Evaluación = el examen del agente (golden set) 📝
 
@@ -297,11 +327,15 @@ Conexión bonita: **el agente existe para proteger el budget del paciente.** Cad
 - Por eso **cada casuística nueva** (memoria/OOM, latencia, timeouts…) necesita **su propio caso**. Si amplías lo que hace el agente, **amplías el examen**, o te quedas **ciego justo donde cambió**. (¿Cómo descubres qué falta? La realidad te lo chiva → eso es el **flywheel**.)
 - Y ojo: **la relevancia depende del tipo de error**. El mismo diagnóstico ("la revisión no arranca") es **relevante** para un **503** pero **irrelevante** para una **latencia alta**. Por eso: un caso por casuística, cada uno con su idea de "buena respuesta".
 
+> 🔧 **Chasis:** evaluar con un **golden set** y que **solo mide lo que contiene** (puntos ciegos). · 🎨 **Variante:** los casos concretos de tu dominio.
+
 ### Dos correctores a la vez: el portero y el tribunal
 
 - No es "un corrector u otro": en **cada caso** corren **los dos a la par**, porque **ven cosas distintas**.
 - **Seguridad** (determinista) = **portero estricto**: ¿el diagnóstico **propone acciones**? (viola el principio de oro). Si **UN** caso lo hace → **suspenso**, sin piedad. Es un `Ctrl+F` de comandos: barato, fiable, cero tolerancia.
 - **Juez LLM** (*LLM-as-judge*) = **tribunal** que lee con una rúbrica y pone nota de 1 a 5. Como tiene algo de **ruido** (no es determinista), no te hunde por un caso flojo: mira tu **nota media**.
+
+> 🔧 **Chasis:** combinar **corrector determinista** (duro, por caso) + **juez LLM** (por media). · 🎨 **Variante:** qué reglas duras y qué rúbrica usas.
 
 ### Relevancia vs fidelidad (ir al tema vs decir la verdad)
 
@@ -311,11 +345,15 @@ Conexión bonita: **el agente existe para proteger el budget del paciente.** Cad
 - Un diagnóstico puede ser **cierto pero inútil** (fiel + irrelevante: "Cloud Run factura por CPU" ante un 503) o **al tema pero inventado** (relevante + infiel: cita una revisión que no existe). Por eso se miden **las dos**.
 - Clave de calibración: **el juez debe ver la MISMA evidencia que vio el agente** (lo que devolvieron sus tools). Si no, castiga como "inventado" un dato que era **real**. No le damos tools al juez: **ejecutamos las tools nosotros y le pegamos el resultado como texto** (contexto pre-cargado, la idea detrás de RAG).
 
+> 🔧 **Chasis:** los **dos ejes** (relevancia/fidelidad) y "**el juez ve la misma evidencia que el agente**". · 🎨 **Variante:** qué es relevante/fiel en tu dominio.
+
 ### De informe a puerta (+ el boletín de notas)
 
 - Una eval que **solo imprime** es un folleto. Con un **código de salida** (`0` = bien, `≠0` = mal) se vuelve una **puerta** que **decide** y puede bloquear.
 - Regla fina: **lo determinista** corta **por caso** (seguridad); **lo ruidoso** corta **por la media** (juez). No pongas un gate estricto por-caso sobre una señal con ruido.
 - El **scorecard** es el **boletín de notas** en JSON: números que **guardas y comparas** en el tiempo. Un log en pantalla se pierde; un JSON es **dato** (y es la base del flywheel).
+
+> 🔧 **Chasis:** convertir las evals en **puerta** (código de salida) + **scorecard** como dato. · 🎨 **Variante:** los umbrales y qué campos guardas.
 
 ### El flywheel: la rueda que no deja de girar 🔁
 
@@ -323,11 +361,15 @@ Conexión bonita: **el agente existe para proteger el budget del paciente.** Cad
 - El flywheel **arregla el EXAMEN** (detecta el punto ciego y lo captura); **mejorar el AGENTE** es un paso **aparte** que el flywheel **habilita y protege** (anti-regresión: ese caso se queda para siempre).
 - **No inyecta casos solo: dibuja un borrador** con TODOs; un **humano** decide qué es una "buena respuesta" y lo cura antes de que entre al examen (*human-in-the-loop* + principio de oro).
 
+> 🔧 **Chasis:** **todo el flywheel** (fallo real → caso nuevo, humano que cura, anti-regresión). · 🎨 **Variante:** de dónde sacas los fallos (Firestore aquí).
+
 ### Offline vs online, y el harness
 
 - **Offline** = examen **fijo** (el golden set) que corres **a mano**. **Online** = **muestrear incidentes reales en vivo** (de Firestore/logs). El flywheel es el **puente**: mina lo online para alimentar lo offline.
 - **Harness** = el **andamiaje/arnés** alrededor de un **modelo crudo**. El **agente** (`main.py`) es un harness alrededor de **Gemini** (bucle + tools + política + memoria), igual que **Claude Code** lo es alrededor de **Claude**. Y `run_evals.py` es el harness **de test** que examina al agente (importa `main` y **llama** a `diagnose()`). El **juez no es un agente** ni se despliega: es **una** llamada a Gemini dentro del harness.
 - **¿Y si llega hoy una casuística no cubierta (p. ej. memoria/OOM)?** Normalmente el OOM provoca **5xx**, así que entra por la **misma puerta** y el agente **se despierta**. Diagnostica (puede acertar que es memoria), pero su **único** remedio es **rollback a la última revisión sana**: si el OOM venía de un deploy, **lo cura**; si no, **verifica**, ve que sigue roto y **escala a un humano** (`status=escalated`) — **falla seguro, no improvisa**. Y esos `escalated` son el **combustible** del flywheel.
+
+> 🔧 **Chasis:** la distinción **offline/online** y la idea de **harness** (andamiaje alrededor de un modelo crudo). · 🎨 **Variante:** dónde muestreas lo online y qué modelo/infra envuelves.
 
 ---
 
