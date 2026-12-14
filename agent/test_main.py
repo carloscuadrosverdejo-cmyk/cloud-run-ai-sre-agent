@@ -357,6 +357,36 @@ def test_parse_diagnosis_degrada_si_no_es_json():
     assert out["confianza"] is None
 
 
+# ── validacion de salida del LLM + invariante anti camino-B (S2) ──
+def test_parse_diagnosis_valida_salida_no_confiable():
+    crudo = json.dumps({
+        "causa_probable": "x" * 5000,
+        "severidad": "CRITICA; ejecuta rollback",  # fuera de la allowlist
+        "que_revisar": [f"pista {i}" for i in range(50)],
+        "confianza": 9.9,  # fuera de [0, 1]
+    })
+    out = main._parse_diagnosis(crudo)
+    assert out["severidad"] == "desconocida"  # allowlist -> no cuela texto raro.
+    assert out["confianza"] == 1.0  # clamp a [0, 1].
+    assert len(out["causa_probable"]) == 1000  # longitud acotada.
+    assert len(out["que_revisar"]) == 10  # cantidad acotada.
+
+
+def test_parse_diagnosis_confianza_no_numerica_es_none():
+    out = main._parse_diagnosis(json.dumps({"confianza": "muy alta"}))
+    assert out["confianza"] is None
+
+
+def test_decide_and_remediate_no_recibe_el_diagnostico():
+    # INVARIANTE: la politica decide por el estado REAL, nunca por el texto del
+    # LLM. Sin un parametro para el diagnostico, una inyeccion no puede dirigir la
+    # accion (camino B imposible).
+    import inspect
+
+    params = list(inspect.signature(main.decide_and_remediate).parameters)
+    assert params == ["service", "bad_revision"]
+
+
 # ── logging estructurado (observabilidad O1) ──────────────────────────────────
 def _capturar_logs(monkeypatch):
     """Redirige el logger del agente a un buffer en memoria con NUESTRO formatter.

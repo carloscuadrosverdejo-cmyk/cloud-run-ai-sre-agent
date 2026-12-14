@@ -215,9 +215,30 @@ def _prompt_reporte() -> str:
     )
 
 
+# VALIDACION DE SALIDA (S2): la respuesta del LLM es NO confiable (puede alucinar
+# o venir secuestrada por una inyeccion). No la usamos tal cual: la normalizamos a
+# un dominio conocido y acotado antes de guardarla/mostrarla.
+_SEVERIDADES = {"baja", "media", "alta"}
+_MAX_CAUSA = 1000  # caracteres.
+_MAX_PISTAS = 10  # numero de pistas.
+_MAX_PISTA_LEN = 300  # caracteres por pista.
+
+
+def _norm_confianza(v: object) -> float | None:
+    """Confianza -> float en [0, 1], o None si no es numero. Evita que un valor
+    disparatado (texto, 9.9, negativos) se cuele en metricas o informes."""
+    try:
+        f = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, min(1.0, f))
+
+
 def _parse_diagnosis(text: str | None) -> dict:
-    """Parsea el JSON del modelo a un dict estable. Si falla, degrada a un dict
-    con el texto crudo y confianza nula (best-effort: nunca tumba el flujo)."""
+    """Parsea y VALIDA el JSON del modelo a un dict estable y acotado. La salida
+    del LLM es NO confiable (alucinacion / inyeccion): allowlist de severidad,
+    confianza en rango [0,1], y longitudes/cantidades acotadas. Si no es JSON,
+    degrada a un dict con el texto crudo (best-effort: nunca tumba el flujo)."""
     import json
 
     try:
@@ -225,15 +246,16 @@ def _parse_diagnosis(text: str | None) -> dict:
         qr = data.get("que_revisar") or []
         if isinstance(qr, str):
             qr = [qr]
+        sev = str(data.get("severidad", "")).strip().lower()
         return {
-            "causa_probable": str(data.get("causa_probable", "")).strip(),
-            "severidad": str(data.get("severidad", "desconocida")),
-            "que_revisar": [str(x) for x in qr],
-            "confianza": data.get("confianza"),
+            "causa_probable": str(data.get("causa_probable", "")).strip()[:_MAX_CAUSA],
+            "severidad": sev if sev in _SEVERIDADES else "desconocida",
+            "que_revisar": [str(x)[:_MAX_PISTA_LEN] for x in qr][:_MAX_PISTAS],
+            "confianza": _norm_confianza(data.get("confianza")),
         }
     except (ValueError, TypeError):
         return {
-            "causa_probable": (text or "").strip(),
+            "causa_probable": (text or "").strip()[:_MAX_CAUSA],
             "severidad": "desconocida",
             "que_revisar": [],
             "confianza": None,
@@ -553,6 +575,12 @@ def verify_healthy(url: str, rounds: int = 3, batch: int = 2, delay: int = 2) ->
 
 # ── Policy gate (decide SI actuar, con hechos; sin LLM) ──────────────────
 def decide_and_remediate(service: str, bad_revision: str) -> dict:
+    """Decide y ejecuta la remediacion de forma DETERMINISTA.
+
+    INVARIANTE DE SEGURIDAD (S2): NO recibe el diagnostico del LLM. La decision
+    depende SOLO del estado real de las revisiones (pick_last_healthy) y del
+    servicio/revision del incidente. Asi, aunque una inyeccion secuestre la
+    explicacion del LLM, NO puede influir en la accion (cierra el 'camino B')."""
     revisions = list_revisions(service)
     healthy = pick_last_healthy(revisions, bad_revision)
     if healthy is None:
