@@ -67,8 +67,12 @@ resource "google_cloud_run_v2_service" "target" {
   }
 }
 
-# Hace el servicio invocable por cualquiera (para poder hacerle curl y generar
-# tráfico/errores en la demo). allUsers + role run.invoker = público.
+# EXPOSICION (riesgo aceptado en el piloto, S3): el target es PUBLICO (allUsers +
+# run.invoker, con ingress ALL) para poder hacerle curl y generar tráfico/errores
+# en la demo. Es un servicio de PEGA, sin datos ni usuarios reales. En produccion
+# se endureceria: exigir autenticacion o limitar ingress (p. ej. solo interno/LB).
+# NOTA: esta exposicion publica es tambien la SUPERFICIE por donde un atacante
+# puede inyectar texto en los logs (de ahi el guardrail S1 en agent/main.py).
 resource "google_cloud_run_v2_service_iam_member" "target_public" {
   name     = google_cloud_run_v2_service.target.name
   location = var.region
