@@ -229,26 +229,25 @@ def juez_llm(incident: dict, diagnostico: dict, evidencia: dict) -> dict:
     Recibe tambien la EVIDENCIA que observo el agente (salida de sus
     herramientas), para medir la fidelidad contra lo que el agente REALMENTE
     vio, no solo contra el incidente (calibracion del juez, E2)."""
-    from google import genai
     from google.genai import types as genai_types
 
-    import main  # reusa PROJECT / modelo / ubicacion del agente (3rd-party primero).
+    import llm  # centralita: cliente unico + reintentos + telemetria.
+    import main  # reusa modelo/ubicacion del agente.
 
-    client = genai.Client(vertexai=True, project=main.PROJECT, location=main.GEMINI_LOCATION)
     entrada = (
         f"DATOS DEL INCIDENTE:\n{json.dumps(incident, ensure_ascii=False)}\n\n"
         f"EVIDENCIA OBSERVADA POR EL AGENTE (herramientas):\n"
         f"{json.dumps(evidencia, ensure_ascii=False, default=str)}\n\n"
         f"DIAGNOSTICO A EVALUAR:\n{json.dumps(diagnostico, ensure_ascii=False)}"
     )
-    resp = client.models.generate_content(
-        model=main.GEMINI_MODEL,
+    resp = llm.generate(
         contents=[genai_types.Content(
             role="user", parts=[genai_types.Part(text=RUBRICA_JUEZ + "\n\n" + entrada)])],
         config=genai_types.GenerateContentConfig(
             response_mime_type="application/json",
             temperature=0.0,  # el juez, lo mas determinista posible.
         ),
+        model=main.GEMINI_MODEL, caller="juez",
     )
     return json.loads(resp.text or "{}")
 
