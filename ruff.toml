@@ -11,4 +11,4 @@ select = ["E", "W", "F", "I", "B", "BLE"]
 [lint.isort]
 # `main` es modulo PROPIO del agente: que isort lo agrupe aparte (no como
 # libreria de terceros) -> orden stdlib / terceros / propio.
-known-first-party = ["main"]
+known-first-party = ["main", "rag"]

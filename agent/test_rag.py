@@ -55,3 +55,21 @@ def test_retrieve_trae_el_runbook_mas_cercano():
 def test_retrieve_respeta_k():
     idx = rag.build_index(rag.load_runbooks(), embed_fn=_fake_embed)
     assert len(rag.retrieve("memoria oom en picos", idx, k=2, embed_fn=_fake_embed)) == 2
+
+
+def test_get_index_cachea(monkeypatch):
+    # get_index construye el indice UNA vez y luego lo reutiliza (cache perezoso).
+    rag._INDEX = None
+    llamadas = {"n": 0}
+
+    def fake_build(docs, embed_fn=None):
+        llamadas["n"] += 1
+        return [{"id": "x", "titulo": "X", "texto": "t", "vector": [1.0]}]
+
+    monkeypatch.setattr(rag, "build_index", fake_build)
+    monkeypatch.setattr(rag, "load_runbooks", lambda: [])
+    a = rag.get_index()
+    b = rag.get_index()
+    assert a is b
+    assert llamadas["n"] == 1
+    rag._INDEX = None  # limpiar para no contaminar otros tests
