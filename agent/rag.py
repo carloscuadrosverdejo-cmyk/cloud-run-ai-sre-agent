@@ -52,12 +52,9 @@ def embed_texts(textos: list[str]) -> list[list[float]]:
     """Convierte textos -> vectores con el modelo de embeddings de Vertex. Llama a
     la nube (como diagnose/el juez): online, se verifica a mano. Import perezoso
     para no exigir las libs ni credenciales al cargar el modulo (tests offline)."""
-    from google import genai
+    import llm  # centralita: cliente unico + reintentos + telemetria.
 
-    import main  # reusa PROJECT / ubicacion del agente.
-
-    client = genai.Client(vertexai=True, project=main.PROJECT, location=main.GEMINI_LOCATION)
-    resp = client.models.embed_content(model=EMBED_MODEL, contents=textos)
+    resp = llm.embed(textos=textos, model=EMBED_MODEL, caller="embed")
     return [list(e.values or []) for e in (resp.embeddings or [])]
 
 

@@ -382,10 +382,10 @@ def _sumar_usage(resp, usage: dict) -> None:
 
 def diagnose(incident: dict) -> dict:
     # Import perezoso: si la librería/credenciales fallan, no tumba el arranque.
-    from google import genai
     from google.genai import types as genai_types
 
-    client = genai.Client(vertexai=True, project=PROJECT, location=GEMINI_LOCATION)
+    import llm  # centralita: cliente unico + reintentos + telemetria.
+
     # GROUNDING (RAG R3): recuperar runbooks relevantes e inyectarlos como
     # conocimiento interno. Best-effort; RAG_GROUNDING=0 lo apaga (medir evals).
     grounding = _contexto_runbooks(incident) if RAG_GROUNDING else ""
@@ -411,9 +411,7 @@ def diagnose(incident: dict) -> dict:
         automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(disable=True),
     )
     for _ in range(MAX_TOOL_HOPS):
-        resp = client.models.generate_content(
-            model=GEMINI_MODEL, contents=contents, config=tool_cfg
-        )
+        resp = llm.generate(contents=contents, config=tool_cfg, model=GEMINI_MODEL, caller="diagnose")
         _sumar_usage(resp, usage)
         calls = resp.function_calls or []
         if not calls:
@@ -434,10 +432,10 @@ def diagnose(incident: dict) -> dict:
     contents.append(genai_types.Content(
         role="user", parts=[genai_types.Part(text=_prompt_reporte())]
     ))
-    final = client.models.generate_content(
-        model=GEMINI_MODEL,
+    final = llm.generate(
         contents=contents,
         config=genai_types.GenerateContentConfig(response_mime_type="application/json"),
+        model=GEMINI_MODEL, caller="diagnose",
     )
     _sumar_usage(final, usage)
 
