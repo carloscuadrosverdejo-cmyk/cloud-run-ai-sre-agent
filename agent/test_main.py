@@ -569,3 +569,40 @@ def test_log_event_sin_traza_no_anade_campo(monkeypatch):
     main.log_event("incident_received", incident_id="0.abc")
     ev = json.loads(buf.getvalue().strip())
     assert "logging.googleapis.com/trace" not in ev
+
+
+# ── RAG R3: grounding del diagnóstico ───────────────────────────────────────
+def test_prompt_observacion_incluye_runbooks_si_hay():
+    p = main._prompt_observacion({"incident_id": "x"}, "### 503\ncuerpo del runbook")
+    assert "CONOCIMIENTO INTERNO" in p
+    assert "cuerpo del runbook" in p
+
+
+def test_prompt_observacion_sin_runbooks_no_mete_bloque():
+    p = main._prompt_observacion({"incident_id": "x"})
+    assert "CONOCIMIENTO INTERNO" not in p
+
+
+def test_contexto_runbooks_degrada_si_falla(monkeypatch):
+    # Si el RAG falla (sin credenciales/red), grounding vacío y el diagnóstico sigue.
+    def boom():
+        raise RuntimeError("sin credenciales")
+
+    monkeypatch.setattr(main.rag, "get_index", boom)
+    assert main._contexto_runbooks({"summary": "503"}) == ""
+
+
+def test_contexto_runbooks_formatea_lo_recuperado(monkeypatch):
+    monkeypatch.setattr(main.rag, "get_index", lambda: [])
+    monkeypatch.setattr(
+        main.rag,
+        "retrieve",
+        lambda consulta, indice, k=2: [
+            {"id": "503", "titulo": "503 X", "texto": "cuerpo", "score": 0.9}
+        ],
+    )
+    out = main._contexto_runbooks(
+        {"summary": "503 alto", "metric": {"labels": {"response_code": "503"}}}
+    )
+    assert "503 X" in out
+    assert "cuerpo" in out

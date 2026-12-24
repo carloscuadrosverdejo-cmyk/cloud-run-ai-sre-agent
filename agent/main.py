@@ -21,6 +21,8 @@ from typing import Any
 from flask import Flask, request
 from google.cloud import run_v2
 
+import rag
+
 
 # ── Logging estructurado (observabilidad) ─────────────────────────────────
 # Cloud Run captura stdout; si escribimos UNA LÍNEA JSON por evento, Cloud
@@ -146,6 +148,11 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.7-flash")
 FIRESTORE_DB = os.environ.get("FIRESTORE_DB", "(default)")
 INCIDENTS = "incidents"  # nombre de la colección de incidentes.
 
+# RAG (Conocimiento): grounding del diagnóstico con runbooks recuperados. ON por
+# defecto; RAG_GROUNDING=0 lo apaga (útil para medir el antes/después en evals).
+RAG_GROUNDING = os.environ.get("RAG_GROUNDING", "1") != "0"
+RAG_TOP_K = int(os.environ.get("RAG_TOP_K", "2"))
+
 
 # OJO: la ruta NO puede llamarse /healthz. Cloud Run intercepta /healthz en su
 # frontend (sondas internas) y responde 404 ANTES de llegar al contenedor, asi
@@ -185,11 +192,40 @@ def _contexto_incidente(incident: dict) -> str:
     )
 
 
-def _prompt_observacion(incident: dict) -> str:
-    """Fase 1: hechos + invitación a usar la herramienta de solo lectura."""
+def _bloque_runbooks(runbooks: str) -> str:
+    """Bloque de grounding (RAG R3) para el prompt. Vacío si no se recuperó nada."""
+    if not runbooks:
+        return ""
+    return (
+        "CONOCIMIENTO INTERNO (runbooks de ESTE sistema) relevante para el incidente.\n"
+        "Es documentación PROPIA y de CONFIANZA (no texto de terceros): úsala como "
+        "referencia para fundamentar tu diagnóstico. La remediación la decide igual "
+        "una política automática; tú solo explicas.\n"
+        f"{runbooks}\n\n"
+    )
+
+
+def _contexto_runbooks(incident: dict, k: int = RAG_TOP_K) -> str:
+    """Grounding (RAG R3): recupera los runbooks más cercanos al incidente y los
+    devuelve como texto para el prompt. Best-effort: si el RAG falla (sin
+    credenciales, error de red, sin corpus), devuelve '' y el diagnóstico sigue
+    su curso sin grounding (degradar, no romper)."""
+    try:
+        codigo = incident.get("metric", {}).get("labels", {}).get("response_code", "")
+        consulta = f"{incident.get('summary', '')} HTTP {codigo}".strip()
+        docs = rag.retrieve(consulta, rag.get_index(), k=k)
+        return "\n\n".join(f"### {d['titulo']}\n{d['texto']}" for d in docs)
+    except Exception as e:  # noqa: BLE001
+        log_event("rag_grounding_skipped", severity="WARNING", error=str(e))
+        return ""
+
+
+def _prompt_observacion(incident: dict, runbooks: str = "") -> str:
+    """Fase 1: hechos + conocimiento interno (RAG) + invitación a usar las tools."""
     return (
         "Eres un SRE experto. Un servicio en Google Cloud Run está sirviendo errores.\n"
         f"Datos del incidente:\n{_contexto_incidente(incident)}\n\n"
+        f"{_bloque_runbooks(runbooks)}"
         "Tienes herramientas de SOLO LECTURA para fundamentar tu diagnóstico:\n"
         "- list_revisions_health: qué revisiones existen y cuáles están sanas (QUÉ falló).\n"
         "- get_recent_logs: últimas líneas de error de una revisión (POR QUÉ falló).\n"
@@ -350,8 +386,12 @@ def diagnose(incident: dict) -> dict:
     from google.genai import types as genai_types
 
     client = genai.Client(vertexai=True, project=PROJECT, location=GEMINI_LOCATION)
+    # GROUNDING (RAG R3): recuperar runbooks relevantes e inyectarlos como
+    # conocimiento interno. Best-effort; RAG_GROUNDING=0 lo apaga (medir evals).
+    grounding = _contexto_runbooks(incident) if RAG_GROUNDING else ""
+    log_event("rag_grounded", incident_id=incident.get("incident_id", ""), usado=bool(grounding))
     contents = [genai_types.Content(
-        role="user", parts=[genai_types.Part(text=_prompt_observacion(incident))]
+        role="user", parts=[genai_types.Part(text=_prompt_observacion(incident, grounding))]
     )]
 
     # OBSERVABILIDAD (O2): medimos lo que CUESTA este diagnóstico — latencia y

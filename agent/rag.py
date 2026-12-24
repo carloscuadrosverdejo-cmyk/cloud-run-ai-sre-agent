@@ -58,7 +58,7 @@ def embed_texts(textos: list[str]) -> list[list[float]]:
 
     client = genai.Client(vertexai=True, project=main.PROJECT, location=main.GEMINI_LOCATION)
     resp = client.models.embed_content(model=EMBED_MODEL, contents=textos)
-    return [list(e.values) for e in resp.embeddings]
+    return [list(e.values or []) for e in (resp.embeddings or [])]
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -101,3 +101,17 @@ def retrieve(
         {"id": d["id"], "titulo": d["titulo"], "texto": d["texto"], "score": round(s, 4)}
         for s, d in puntuados[:k]
     ]
+
+
+# Indice del corpus, construido UNA vez por proceso (cache perezoso). El agente es
+# scale-to-zero: normalmente se construye en frio por incidente, pero dentro de una
+# instancia caliente se reutiliza en vez de re-embeber el corpus en cada llamada.
+_INDEX: list[dict] | None = None
+
+
+def get_index() -> list[dict]:
+    """Indice del corpus (lo construye la 1a vez, luego cachea en el proceso)."""
+    global _INDEX
+    if _INDEX is None:
+        _INDEX = build_index(load_runbooks())
+    return _INDEX
